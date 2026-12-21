@@ -214,13 +214,17 @@ jobs:
           ./scripts/feeds install -a
 
           # --- Inject mwan3-nft (dl12345) replacing feed mwan3 ---
+          # luci-app-mwan3 Makefile includes ../../luci.mk, so it must live at
+          # feeds/luci/applications/ depth, not package/ root.
           rm -rf package/feeds/packages/mwan3 package/feeds/luci/luci-app-mwan3 \
-                 package/mwan3 package/luci-app-mwan3
+                 package/mwan3 feeds/luci/applications/luci-app-mwan3
           git clone --depth 1 --branch "$MWAN3_TAG" https://github.com/dl12345/mwan3.git package/mwan3
-          git clone --depth 1 --branch "$MWAN3_TAG" https://github.com/dl12345/luci-app-mwan3.git package/luci-app-mwan3
+          git clone --depth 1 --branch "$MWAN3_TAG" https://github.com/dl12345/luci-app-mwan3.git feeds/luci/applications/luci-app-mwan3
           echo "mwan3 commit: $(git -C package/mwan3 rev-parse HEAD)"
-          echo "luci-app-mwan3 commit: $(git -C package/luci-app-mwan3 rev-parse HEAD)"
-          rm -rf package/mwan3/.git package/luci-app-mwan3/.git
+          echo "luci-app-mwan3 commit: $(git -C feeds/luci/applications/luci-app-mwan3 rev-parse HEAD)"
+          rm -rf package/mwan3/.git feeds/luci/applications/luci-app-mwan3/.git
+          ./scripts/feeds update -i luci
+          ./scripts/feeds install luci-app-mwan3
           grep -q '^PKG_NAME:=mwan3' package/mwan3/Makefile || { echo "::error::mwan3 Makefile unexpected"; exit 1; }
 
           cat > .config <<'EOF'
