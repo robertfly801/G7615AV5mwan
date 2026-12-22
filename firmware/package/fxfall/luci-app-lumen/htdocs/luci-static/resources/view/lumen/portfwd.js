@@ -172,8 +172,9 @@ return view.extend({
 			return E('var', {}, tip + (String(tip).indexOf('::') === 0 ? '' : (':' + tp)));
 		};
 
-		o = s.taboption('rule', form.Flag, 'open_fw', _('自动放行防火墙'));
-		o.default = '1';
+		o = s.taboption('rule', form.Flag, 'open_fw', _('自动放行防火墙'),
+			_('默认关闭：开启后该端口将对 WAN 放行，请确认暴露范围。'));
+		o.default = '0';
 		o.modalonly = true;
 
 		o = s.option(form.DummyValue, '_acl_col', _('访问控制'));

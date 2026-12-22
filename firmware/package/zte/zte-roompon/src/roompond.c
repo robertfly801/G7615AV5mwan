@@ -90,6 +90,9 @@ static struct rp_cfg {
 	int out_read_ms;
 	bool allow_wifi_set;
 	bool allow_reset;
+	bool require_pairing; /* S-11: MAC allowlist for registration */
+	uint8_t paired_mac[RP_MAX_SLAVES][6];
+	size_t n_paired_mac;
 	int upgrade_port;
 	char upgrade_model[32];
 	uint8_t master_cap[RP_EV_MAX];
@@ -361,6 +364,29 @@ static struct rp_slave *slave_find_ip(struct in_addr ip)
 		if (s->ip.s_addr == ip.s_addr || s->peer.s_addr == ip.s_addr)
 			return s;
 	return NULL;
+}
+
+/* S-11: RoomPON itself is unauthenticated; when pairing is required only
+ * allowlisted slave MACs may register or report. MACs are spoofable on a
+ * LAN, so this is a pairing gate, not authentication -- see
+ * docs/SECURITY-DEFAULTS.md. */
+static bool mac_paired(const uint8_t mac[6])
+{
+	size_t i;
+
+	if (!cfg.require_pairing)
+		return true;
+	for (i = 0; i < cfg.n_paired_mac; i++)
+		if (!memcmp(cfg.paired_mac[i], mac, 6))
+			return true;
+	return false;
+}
+
+static bool mac_str_paired(const char *mac_str)
+{
+	uint8_t mac[6];
+
+	return mac_str && !rp_mac_parse(mac_str, mac) && mac_paired(mac);
 }
 
 static void slave_reg_cb(struct uloop_timeout *t);
@@ -909,7 +935,7 @@ static void state_load(void)
 		const char *mac = jstr(e, "mac"), *ip = jstr(e, "ip"), *lo = jstr(e, "local");
 		struct rp_slave *s;
 
-		if (!mac || !ip || !(s = slave_get(mac)))
+		if (!mac || !ip || !mac_str_paired(mac) || !(s = slave_get(mac)))
 			continue;
 		if (inet_pton(AF_INET, ip, &s->ip) != 1)
 			continue;
@@ -994,6 +1020,15 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 		json_object_put(root);
 		return;
 	}
+	if ((!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP") ||
+	     !strcmp(cmd, "ROOMPON_SLAVE_REPORT_BR0_ADDRESS")) &&
+	    !mac_str_paired(mac)) {
+		rp_log(LOG_WARNING,
+		       "ignoring %s from unpaired slave %s (add it to paired_mac to pair)",
+		       cmd, mac ? mac : "?");
+		json_object_put(root);
+		return;
+	}
 
 	if (!strcmp(cmd, "ROOMPON_SLAVE_REPORT_CAP")) {
 		s = slave_get(mac);
@@ -1055,7 +1090,7 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 		uint8_t pm[6], sm[6];
 		char key[18];
 
-		if (parent && !rp_mac_parse(parent, pm))
+		if (parent && !rp_mac_parse(parent, pm) && mac_paired(pm))
 			s = slave_find(pm);
 		if (!s)
 			s = slave_find_ip(peer);
@@ -2325,6 +2360,26 @@ static void load_config(void)
 		cfg.out_read_ms = 1500;
 	cfg.allow_wifi_set = uint_opt(sec, "allow_wifi_set", 0);
 	cfg.allow_reset = uint_opt(sec, "allow_reset", 0);
+	/* Default 0 here only for config migration: the shipped config sets
+	 * require_pairing '1', but a kept old config has no such option and
+	 * must not silently drop already-working slaves (S-11). */
+	cfg.require_pairing = uint_opt(sec, "require_pairing", 0);
+	cfg.n_paired_mac = 0;
+	o = sec ? uci_lookup_option(u, sec, "paired_mac") : NULL;
+	if (o && o->type == UCI_TYPE_LIST) {
+		uci_foreach_element(&o->v.list, e) {
+			uint8_t mac[6];
+
+			if (cfg.n_paired_mac < RP_MAX_SLAVES &&
+			    !rp_mac_parse(e->name, mac))
+				memcpy(cfg.paired_mac[cfg.n_paired_mac++], mac, 6);
+			else
+				rp_log(LOG_WARNING, "ignoring invalid paired_mac entry");
+		}
+	}
+	if (cfg.require_pairing && cfg.n_paired_mac == 0)
+		rp_log(LOG_WARNING,
+		       "require_pairing is on but paired_mac is empty: no slave can register");
 	cfg.upgrade_port = uint_opt(sec, "upgrade_port", 23080);
 	snprintf(cfg.upgrade_model, sizeof(cfg.upgrade_model), "%s",
 		 uopt(sec, "upgrade_model", "G1615"));

@@ -12,8 +12,11 @@ Supported workflows:
     Stage 2: Connect to BootWeb HTTP API (http://192.168.1.1/api/info), automatically rebuild
              unified 185 MiB UBI (0x04700000..0x10000000) if needed, upload & flash
              zwrt-zte-zx279133-zte_g7615av5-squashfs-sysupgrade.bin, and reboot into ZWRT
-    Stage 3: Wait for permanent ZWRT SSH (root@192.168.1.1) & verify board, zte-boot status,
-             /overlay space, and zwrt-ppu-selftest --quick
+    Stage 3: Verify the permanent ZWRT first-boot state: setup wizard
+             reachable (root password not yet set, management closed),
+             SSH host key present/changed and empty-password SSH refused.
+             Board/mtd/overlay checks need a login and happen after the
+             owner completes the wizard (audit M3/M7).
 
   [Mode 2 - BootWeb-Only (--bootweb-only)]
     Installs ZTE-BootWeb recovery console to mtd6 (middle), reboots into http://192.168.1.1/,
@@ -25,6 +28,7 @@ Supported workflows:
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -33,6 +37,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import webbrowser
@@ -57,23 +62,85 @@ ZWRT_MTDPARTS = (
     "2m@0x500000(parameter tags),2m@0x700000(wlan),8m@0x900000(usercfg),"
     "6m@0x1100000(middle),16m@0x1700000(kernel),217m@0x2700000(ubi)"
 )
-ZWRT_BOOTCMD = "mtd read spi-nand0 0x88000000 0x1700000 0x1400000; bootm 0x88000000#config-1; zxboot"
+# Audit L2: the bootcmd read window (20 MiB) is deliberately larger
+# than the permanent kernel partition (16 MiB) and must NOT be
+# "tightened" to 16 MiB: the same env bootcmd first boots the
+# transitional initramfs, which is flashed into the idle OEM kernel
+# slot -- when that slot is kernel1 (@0x1700000, the very address
+# bootcmd reads) the initramfs FIT is ~16.9 MiB
+# (toolkit/firmware/...-initramfs.itb is 17,762,184 bytes), so a
+# 16 MiB window would truncate it and the legacy flow would not
+# boot. After sysupgrade the permanent kernel FIT (<=16 MiB,
+# KERNEL_SIZE=16384k, enforced by precheck_sysupgrade_image) sits at
+# the same address; the window then over-reads up to 4 MiB of the
+# ubi head into RAM, but bootm only consumes the FIT-declared
+# totalsize, and fit_totalsize() below asserts at flash time that
+# the declared size fits the window/file. Residual risk: a later
+# LuCI sysupgrade bypasses this script's FIT-size assertion; the
+# on-device platform_check size budget is the guard there.
+KERNEL_PART_SIZE = 16 * 1024 * 1024
+BOOTCMD_READ_LEN = 20 * 1024 * 1024
+ZWRT_BOOTCMD = (
+    f"mtd read spi-nand0 0x88000000 0x1700000 0x{BOOTCMD_READ_LEN:x}; "
+    "bootm 0x88000000#config-1; zxboot"
+)
 
 ENV_OFFSET = 0x280000
 ENV_SIZE = 0x20000
 ERASE_SIZE = 0x20000
 WRITE_SIZE = 2048
-MAX_INITRAMFS_SIZE = 20 * 1024 * 1024
+MAX_INITRAMFS_SIZE = BOOTCMD_READ_LEN
+
+
+def fit_totalsize(data: bytes) -> int:
+    """Declared FIT/FDT totalsize (big-endian u32 at offset 4)."""
+    if len(data) < 8 or data[:4] != b"\xd0\x0d\xfe\xed":
+        raise RuntimeError("not a FIT/FDT image (bad magic)")
+    return struct.unpack(">I", data[4:8])[0]
+
+
+def select_unique_candidate(candidates, label: str, explicit: str = "",
+                            required: bool = True):
+    """Audit M3: never silently pick sorted(...)[-1] among several
+    firmware packages. Exactly one candidate, or an explicit path,
+    or a hard error listing what was found."""
+    if explicit:
+        path = Path(explicit)
+        if not path.is_file():
+            raise FileNotFoundError(f"--{label} {explicit} does not exist")
+        return path
+    candidates = list(candidates)
+    if len(candidates) == 1:
+        return candidates[0]
+    if not candidates:
+        if required:
+            raise FileNotFoundError(f"Missing {label} package")
+        return None
+    listing = "\n".join(f"  {c}" for c in candidates)
+    if not required:
+        print(f"[!] {len(candidates)} {label} candidates found; not "
+              f"guessing which to suggest:\n{listing}")
+        return None
+    raise RuntimeError(
+        f"{len(candidates)} {label} candidates found; refusing to "
+        f"silently pick one. Re-run with --{label} <path>:\n{listing}")
 
 
 EDITION_NAMES = {"full": "高大全版（主光猫）", "lite": "Lite 版（从光猫）"}
 
 
 def make_bootcmd(initramfs_flash_addr: int, initramfs_read_len: int) -> str:
+    if initramfs_read_len > BOOTCMD_READ_LEN:
+        raise RuntimeError(
+            f"initramfs read length 0x{initramfs_read_len:x} exceeds "
+            f"bootcmd window 0x{BOOTCMD_READ_LEN:x}")
     if initramfs_flash_addr == 0x1700000:
+        # Initramfs in the kernel1 slot: the 20 MiB window in
+        # ZWRT_BOOTCMD is what makes this boot at all (see L2 note).
         return ZWRT_BOOTCMD
     return (
-        f"mtd read spi-nand0 0x88000000 0x1700000 0x1400000; bootm 0x88000000#config-1; "
+        f"mtd read spi-nand0 0x88000000 0x1700000 0x{BOOTCMD_READ_LEN:x}; "
+        f"bootm 0x88000000#config-1; "
         f"mtd read spi-nand0 0x88000000 0x{initramfs_flash_addr:x} 0x{initramfs_read_len:x}; "
         f"bootm 0x88000000#config-1; zxboot"
     )
@@ -148,13 +215,53 @@ def wait_for_tcp(host: str, port: int, timeout: float = 120.0, label: str = "", 
     return False
 
 
+# Audit M7: SSH host-key TOFU per boot stage. Each stage (initramfs,
+# permanent system) legitimately has a different host key, so the
+# known_hosts file is reset explicitly at stage boundaries; within a
+# stage, StrictHostKeyChecking=accept-new records the first key and
+# refuses a changed key. The recorded fingerprint is printed so the
+# owner can compare it after setting the root password.
+_SSH_KNOWN_HOSTS = {"path": None, "stage": None}
+
+
+def reset_ssh_stage(stage: str) -> None:
+    fd, path = tempfile.mkstemp(prefix=f"g7615av5-known-hosts-{stage}-")
+    os.close(fd)
+    _SSH_KNOWN_HOSTS["path"] = path
+    _SSH_KNOWN_HOSTS["stage"] = stage
+    print(f"[*] SSH host-key TOFU reset for stage '{stage}'")
+
+
+def ssh_host_key_fingerprint() -> str | None:
+    """OpenSSH SHA256 fingerprint of the recorded host key, or None."""
+    path = _SSH_KNOWN_HOSTS["path"]
+    if not path or not Path(path).is_file():
+        return None
+    for line in Path(path).read_text(errors="replace").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and not line.startswith("#"):
+            try:
+                blob = base64.b64decode(parts[2])
+            except Exception:
+                continue
+            digest = base64.b64encode(
+                hashlib.sha256(blob).digest()).decode().rstrip("=")
+            return f"SHA256:{digest}"
+    return None
+
+
 def ssh_cmd(
     host: str, command: str, timeout: float = 120.0, stdin_data: bytes = None, bind_ip: str = ""
 ) -> subprocess.CompletedProcess:
+    if _SSH_KNOWN_HOSTS["path"] is None:
+        reset_ssh_stage("default")
     cmd = [
         "ssh",
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", f"UserKnownHostsFile={_SSH_KNOWN_HOSTS['path']}",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "HashKnownHosts=no",
+        "-o", "IdentitiesOnly=yes",
         "-o", "ConnectTimeout=10",
         "-o", "BatchMode=yes",
     ]
@@ -347,8 +454,12 @@ def http_get_page(host: str, path: str = "/", timeout: float = 5.0, bind_ip: str
     return status, headers, body
 
 
+SETUP_MARKERS = (b"/cgi-bin/setup", "首次设置".encode("utf-8"))
+
+
 def classify_web_page(page) -> str:
-    """'none' (no TCP), 'stock', 'bootweb', 'zwrt' or 'unknown'."""
+    """'none' (no TCP), 'stock', 'bootweb', 'setup' (first-boot
+    wizard, root password not yet set), 'zwrt' or 'unknown'."""
     if page is None:
         return "none"
     _, _, body = page
@@ -356,6 +467,8 @@ def classify_web_page(page) -> str:
         return "stock"
     if b"BootWeb" in body:
         return "bootweb"
+    if any(m in body for m in SETUP_MARKERS):
+        return "setup"
     if b"luci" in body.lower():
         return "zwrt"
     return "unknown"
@@ -390,7 +503,7 @@ def diagnose_bootweb_timeout(host: str, bind_ip: str = "", wait: float = 120.0):
             print(f"\n[结论] http://{host}/ 返回的是 BootWeb 页面，但 /api/info 接口没有正常应答（情况 A 的变体）。")
             print("       BootWeb 已经接管；请用浏览器打开该地址看看能否操作，并把结果反馈到 issue。")
             return cls
-        if cls == "zwrt":
+        if cls in ("zwrt", "setup"):
             print(f"\n[结论] http://{host}/ 是 ZWRT/OpenWrt 页面，设备已启动到 ZWRT，不是 BootWeb。")
             return cls
         if cls != "none":
@@ -487,13 +600,27 @@ def confirm_boot_version(backup_dir: Path | None, allow_unverified: bool = False
         raise UserAbort("BOOT 版本未验证，已取消（尚未写入闪存）。")
 
 
+def make_private_dir(path: Path) -> Path:
+    """Create a backup directory readable only by the current user (S-15).
+
+    Full MTD backups contain sensitive partitions (usercfg etc.), so the
+    directory is 0700 and callers run with umask 077 for the files inside.
+    On Windows chmod is best-effort; the ACL of the parent still applies.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    return path
+
+
 def backup_via_bootweb_http(host: str, info: dict, out_root: Path, bind_ip: str = "") -> Path:
     parts = info.get("parts") or []
     if not parts:
         raise RuntimeError("BootWeb /api/info did not return MTD partition list for backup")
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_dir = out_root / f"G7615AV5_BootWeb_{ts}"
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir = make_private_dir(out_root / f"G7615AV5_BootWeb_{ts}")
     (backup_dir / "bootweb_info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     # If UBI was already rebuilt earlier, mtd8+ already holds UBI rather than stock OEM partitions;
@@ -659,6 +786,11 @@ def run_legacy_initramfs_flow(
         raise RuntimeError(f"{initramfs_path.name} is not a valid FIT/FDT image (bad magic {initramfs_bytes[:4].hex()})")
     if len(initramfs_bytes) > MAX_INITRAMFS_SIZE:
         raise RuntimeError(f"{initramfs_path.name} is {len(initramfs_bytes)} bytes (> 20 MiB bootcmd read window)! Aborting.")
+    declared = fit_totalsize(initramfs_bytes)
+    if declared > len(initramfs_bytes) or declared > BOOTCMD_READ_LEN:
+        raise RuntimeError(
+            f"{initramfs_path.name} FIT declares totalsize {declared} "
+            f"(file {len(initramfs_bytes)}, window {BOOTCMD_READ_LEN}); aborting")
 
     print(f"[+] Initramfs : {initramfs_path.name} ({len(initramfs_bytes)} bytes, {len(initramfs_bytes)/1048576:.2f} MiB)")
 
@@ -678,10 +810,12 @@ def run_legacy_initramfs_flow(
                     str(Path(__file__).resolve().parent / "backup_all_mtd.py"),
                     "--ip", args.ip,
                     "--telnet-user", t_user,
-                    "--telnet-pass", t_pass,
+                    "--telnet-pass-stdin",
                     "--out-root", args.out_root,
                     "--bind-ip", local_ip,
                 ],
+                # S-15: credential via stdin, never in the process list.
+                input=(t_pass + "\n").encode(),
                 check=True,
             )
             backup_dir = find_new_backup_dir(Path(args.out_root), backup_started)
@@ -696,8 +830,7 @@ def run_legacy_initramfs_flow(
         confirm_boot_version(backup_dir, allow_unverified=args.allow_unverified_boot, legacy=True)
 
         orig_env = uboot_backup.read_bytes()[ENV_OFFSET : ENV_OFFSET + ENV_SIZE]
-        work_dir = backup_dir / "flash_staging"
-        work_dir.mkdir(exist_ok=True)
+        work_dir = make_private_dir(backup_dir / "flash_staging")
 
         pad_len = ((len(initramfs_bytes) + WRITE_SIZE - 1) // WRITE_SIZE) * WRITE_SIZE
         erase_len = ((pad_len + ERASE_SIZE - 1) // ERASE_SIZE) * ERASE_SIZE
@@ -829,12 +962,15 @@ def run_legacy_initramfs_flow(
         time.sleep(5)
 
     precheck_sysupgrade_image(sysupgrade_path)
+    reset_ssh_stage("initramfs")
     print("\n=== [Stage 2 - Legacy] Formatting UBI & flashing permanent sysupgrade.bin ===")
     r = ssh_cmd(args.ip, "cat /tmp/sysinfo/board_name; echo ---; cat /proc/mtd", bind_ip=local_ip)
     if r.returncode != 0:
         raise RuntimeError(f"SSH to ZWRT initramfs failed: {r.stderr.decode(errors='replace')}")
     info_txt = r.stdout.decode(errors="replace")
     print(info_txt)
+    initramfs_fingerprint = ssh_host_key_fingerprint()
+    print(f"[*] Initramfs SSH host key: {initramfs_fingerprint}")
     # Exact geometry match, partition resolved by name (never hardcode mtd7).
     import re as _re
     board_line = info_txt.split("---")[0].strip()
@@ -862,10 +998,24 @@ def run_legacy_initramfs_flow(
     if r.returncode != 0:
         raise RuntimeError(f"sysupgrade -T rejected the image (rc={r.returncode}); flash untouched:\n{r.stdout.decode(errors='replace')}{r.stderr.decode(errors='replace')}")
     print("[+] sysupgrade -T passed; formatting ubi and flashing")
-    r = ssh_cmd(args.ip, f"ubidetach -m {ubi_idx} 2>/dev/null || true; ubiformat /dev/mtd{ubi_idx} -y && sysupgrade -n /tmp/sysupgrade.bin", timeout=180.0, bind_ip=local_ip)
+    r = ssh_cmd(args.ip, f"ubidetach -m {ubi_idx} 2>/dev/null || true; ubiformat /dev/mtd{ubi_idx} -y", timeout=180.0, bind_ip=local_ip)
+    print(r.stdout.decode(errors="replace"))
+    if r.returncode != 0:
+        raise RuntimeError(
+            f"ubiformat failed (rc={r.returncode}): "
+            f"{r.stderr.decode(errors='replace')}")
+    r = ssh_cmd(args.ip, "sysupgrade -n /tmp/sysupgrade.bin", timeout=180.0, bind_ip=local_ip)
     print(r.stdout.decode(errors="replace"))
     if r.stderr:
         print(r.stderr.decode(errors="replace"))
+    # sysupgrade reboots the device; the SSH session may drop (rc=255)
+    # on success. Any other rc is a hard failure here, and the
+    # Stage-3 verification (host key must change, wizard must appear)
+    # is the discriminator that a 255 really was the reboot.
+    if r.returncode not in (0, 255):
+        raise RuntimeError(f"sysupgrade failed (rc={r.returncode})")
+    print(f"[*] sysupgrade returned rc={r.returncode}; verifying permanent boot")
+    return initramfs_fingerprint
 
 
 
@@ -895,28 +1045,82 @@ def precheck_sysupgrade_image(path: Path) -> None:
         raise RuntimeError("kernel member is not a FIT image; refusing before flash")
     if len(kernel) > LEGACY_KERNEL_MAX:
         raise RuntimeError(f"kernel {len(kernel)} exceeds legacy kernel MTD {LEGACY_KERNEL_MAX}")
+    declared = fit_totalsize(kernel)
+    if declared > len(kernel) or declared > KERNEL_PART_SIZE:
+        raise RuntimeError(
+            f"kernel FIT declares totalsize {declared} "
+            f"(member {len(kernel)}, partition {KERNEL_PART_SIZE}); refusing")
     if root_head != b"hsqs":
         raise RuntimeError("root member is not squashfs; refusing before flash")
     if root_size > LEGACY_UBI_SIZE - 16 * 1024 * 1024:
         raise RuntimeError(f"root {root_size} does not fit legacy ubi budget")
     print(f"[+] Local image precheck OK (kernel {len(kernel)}, root {root_size})")
 
-def verify_permanent_zwrt(ip: str, bind_ip: str = "") -> None:
-    print("\n=== [Stage 3] Waiting for permanent ZWRT boot & running selftest ===")
-    time.sleep(32)
-    if not wait_for_tcp(ip, 22, timeout=150.0, label="(Permanent ZWRT SSH)", bind_ip=bind_ip):
-        raise RuntimeError("Timed out waiting for permanent ZWRT SSH on port 22!")
-    time.sleep(8)
+def verify_permanent_zwrt(ip: str, bind_ip: str = "",
+                          previous_fingerprint: str | None = None,
+                          allow_configured: bool = False) -> None:
+    """Stage-3 hard assertions (audit M3/M7).
 
-    r = ssh_cmd(
-        ip,
-        "cat /etc/os-release; echo ===BOARD===; cat /tmp/sysinfo/model /tmp/sysinfo/board_name; "
-        "echo ===MTD===; cat /proc/mtd; echo ===BOOTWEB===; zte-boot status 2>&1 || true; "
-        "echo ===DF===; df -h / /overlay; echo ===SELFTEST===; zwrt-ppu-selftest --quick 2>&1 || true",
-        timeout=60.0,
-        bind_ip=bind_ip,
-    )
-    print(r.stdout.decode(errors="replace"))
+    A fresh flash must come up in the first-boot setup wizard: root
+    password unset but LuCI/SSH management closed until the owner
+    sets one over the wired connection. So verification does NOT
+    log in; it asserts (1) the wizard page (or, only with
+    allow_configured, a LuCI page), (2) an SSH host key is presented
+    and differs from the initramfs stage key when known (proves the
+    device really rebooted into the new overlay, not still sitting
+    in initramfs), and (3) empty-password SSH login is refused.
+    Board/mtd/overlay/zte-boot checks require a login and are the
+    owner's post-wizard step; claiming them here without a login
+    was the old false-success path.
+    """
+    print("\n=== [Stage 3] Verifying permanent ZWRT first-boot state ===")
+    deadline = time.time() + 180.0
+    cls = "none"
+    while time.time() < deadline:
+        page = http_get_page(ip, "/", timeout=5.0, bind_ip=bind_ip)
+        cls = classify_web_page(page)
+        if cls in ("setup", "zwrt"):
+            break
+        time.sleep(3.0)
+    if cls == "setup":
+        print("[+] First-boot setup wizard is up (root password not yet set)")
+    elif cls == "zwrt" and allow_configured:
+        print("[!] LuCI page up and --verify-allow-configured given; "
+              "password state not asserted")
+    elif cls == "zwrt":
+        raise RuntimeError(
+            "LuCI login page is up instead of the first-boot wizard: "
+            "either the root password was already set, or this is a "
+            "previous system that survived a failed flash. Refusing "
+            "to report success (use --verify-allow-configured only "
+            "if you set the password yourself just now).")
+    else:
+        raise RuntimeError(
+            f"Permanent ZWRT did not come up as setup wizard "
+            f"(last page class: {cls}); refusing to report success")
+
+    if not wait_for_tcp(ip, 22, timeout=60.0, label="(Permanent ZWRT SSH)", bind_ip=bind_ip):
+        raise RuntimeError("Timed out waiting for permanent ZWRT SSH port 22!")
+    reset_ssh_stage("permanent")
+    r = ssh_cmd(ip, "true", timeout=30.0, bind_ip=bind_ip)
+    fingerprint = ssh_host_key_fingerprint()
+    print(f"[*] Permanent SSH host key: {fingerprint}")
+    if not fingerprint:
+        raise RuntimeError("No SSH host key recorded from permanent system")
+    if previous_fingerprint and fingerprint == previous_fingerprint:
+        raise RuntimeError(
+            "SSH host key is unchanged from the initramfs stage: the "
+            "device did not reboot into the permanent system")
+    if r.returncode == 0:
+        raise RuntimeError(
+            "Empty-password SSH login SUCCEEDED on the permanent "
+            "system; the first-boot password gate is not in effect. "
+            "Set a root password immediately and investigate.")
+    print("[+] Empty-password SSH refused as expected")
+    print("[+] Stage-3 verification passed. Next: open "
+          f"http://{ip}/ over the WIRED connection and set the root "
+          "password in the setup wizard; then log in and check "
+          "board_name / /proc/mtd / overlay / 'zte-boot status'.")
 
 
 MENU_BANNER = """\
@@ -983,7 +1187,10 @@ def main():
     parser.add_argument("--web-user", default="CMCCAdmin")
     parser.add_argument("--web-pass", default="aDm8H%MdA")
     parser.add_argument("--telnet-user", default="")
-    parser.add_argument("--telnet-pass", default="")
+    parser.add_argument("--telnet-pass", default="",
+                        help="Telnet password (visible in process list; prefer --telnet-pass-stdin)")
+    parser.add_argument("--telnet-pass-stdin", action="store_true",
+                        help="Read the Telnet password from the first line of stdin (S-15)")
     parser.add_argument("--zteonu", default=str(REPO_ROOT / "tools" / "zteOnu.exe"))
     parser.add_argument("--mtd-flash", default=str(REPO_ROOT / "tools" / "mtd_flash_aarch64"))
     parser.add_argument("--bootweb-uimage", default=str(REPO_ROOT / "tools" / "bootweb-g7615av5.uImage"))
@@ -1001,12 +1208,21 @@ def main():
     parser.add_argument("--legacy-initramfs", action="store_true", help="Use legacy 2-stage initramfs -> 217 MiB UBI flow instead of BootWeb")
     parser.add_argument("--stage2-only", action="store_true", help="Skip Stage 0/1 (device already booted into BootWeb or ZWRT initramfs)")
     parser.add_argument("--menu", action="store_true", help="Show interactive Chinese checklist & mode selection")
+    parser.add_argument("--sysupgrade", default="",
+                        help="Explicit sysupgrade package path (required if several candidates exist)")
+    parser.add_argument("--initramfs", default="",
+                        help="Explicit initramfs .itb path (required if several candidates exist)")
+    parser.add_argument("--verify-allow-configured", action="store_true",
+                        help="Stage-3: accept a LuCI page instead of the setup wizard (password already set)")
     parser.add_argument(
         "--allow-unverified-boot",
         action="store_true",
         help="Do not ask for confirmation when the BOOT (U-Boot) version in the mtd1 backup is not a verified one",
     )
     args = parser.parse_args()
+    os.umask(0o077)  # backups/staging private by default (S-15)
+    if args.telnet_pass_stdin:
+        args.telnet_pass = sys.stdin.readline().rstrip("\r\n")
 
     bootweb_only = args.bootweb_only
     use_legacy = args.legacy_initramfs
@@ -1031,20 +1247,27 @@ def main():
     )
 
     if not bootweb_only:
-        if not sysupgrade_candidates:
-            raise FileNotFoundError(f"Missing *g7615av5*squashfs-sysupgrade.bin in {edition_dirs[0]}")
-        sysupgrade_path = sysupgrade_candidates[-1]
+        sysupgrade_path = select_unique_candidate(
+            sysupgrade_candidates, "sysupgrade", explicit=args.sysupgrade)
         print(f"[+] Selected edition: {args.edition.upper()}")
         print(f"[+] Sysupgrade: {sysupgrade_path.name} ({sysupgrade_path.stat().st_size} bytes, {sysupgrade_path.stat().st_size/1048576:.2f} MiB)")
     else:
-        sysupgrade_path = sysupgrade_candidates[-1] if sysupgrade_candidates else None
+        sysupgrade_path = select_unique_candidate(
+            sysupgrade_candidates, "sysupgrade", explicit=args.sysupgrade,
+            required=False)
 
     if use_legacy:
-        if not initramfs_candidates:
-            raise FileNotFoundError(f"Missing *g7615av5*initramfs*.itb in {fw_dir} for --legacy-initramfs mode")
-        run_legacy_initramfs_flow(args, local_ip, initramfs_candidates[-1], sysupgrade_path)
-        verify_permanent_zwrt(args.ip, bind_ip=local_ip)
-        print("\n[SUCCESS] ZTE ZXHN G7615AV5 flashed to ZWRT (legacy 217 MiB layout)! Web UI: http://192.168.1.1 (root / no password)")
+        initramfs_path = select_unique_candidate(
+            initramfs_candidates, "initramfs", explicit=args.initramfs)
+        initramfs_fingerprint = run_legacy_initramfs_flow(
+            args, local_ip, initramfs_path, sysupgrade_path)
+        verify_permanent_zwrt(
+            args.ip, bind_ip=local_ip,
+            previous_fingerprint=initramfs_fingerprint,
+            allow_configured=args.verify_allow_configured)
+        print("\n[SUCCESS] ZTE ZXHN G7615AV5 flashed to ZWRT (legacy 217 MiB layout)! "
+              "Open http://192.168.1.1 over the wired connection and set the root "
+              "password in the first-boot wizard (management stays closed until then).")
         if args.menu:
             print(f"\n[完成] 本台 G7615AV5 已刷入 ZWRT {EDITION_NAMES[args.edition]}！管理地址: http://192.168.1.1")
         return
@@ -1077,10 +1300,12 @@ def main():
                     str(Path(__file__).resolve().parent / "backup_all_mtd.py"),
                     "--ip", args.ip,
                     "--telnet-user", t_user,
-                    "--telnet-pass", t_pass,
+                    "--telnet-pass-stdin",
                     "--out-root", args.out_root,
                     "--bind-ip", local_ip,
                 ],
+                # S-15: credential via stdin, never in the process list.
+                input=(t_pass + "\n").encode(),
                 check=True,
             )
             backup_dir = find_new_backup_dir(Path(args.out_root), backup_started)
@@ -1112,9 +1337,12 @@ def main():
         return
 
     flash_zwrt_via_bootweb(args.ip, sysupgrade_path, bind_ip=local_ip, force_rebuild_ubi=args.force_rebuild_ubi)
-    verify_permanent_zwrt(args.ip, bind_ip=local_ip)
+    verify_permanent_zwrt(args.ip, bind_ip=local_ip,
+                          allow_configured=args.verify_allow_configured)
 
-    print("\n[SUCCESS] ZTE ZXHN G7615AV5 flashed to ZWRT via ZTE-BootWeb! Web UI: http://192.168.1.1 (root / no password)")
+    print("\n[SUCCESS] ZTE ZXHN G7615AV5 flashed to ZWRT via ZTE-BootWeb! "
+          "Open http://192.168.1.1 over the wired connection and set the root "
+          "password in the first-boot wizard (management stays closed until then).")
     print("          Recovery Console: run 'zte-boot bootweb && reboot' in SSH (the button entry does not work yet).")
     if args.menu:
         print(f"\n[完成] 本台 G7615AV5 已通过 ZTE-BootWeb 成功刷入 ZWRT {EDITION_NAMES[args.edition]}！管理地址: http://192.168.1.1")

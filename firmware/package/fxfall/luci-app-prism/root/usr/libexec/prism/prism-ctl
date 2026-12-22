@@ -1118,14 +1118,16 @@ normalize_github_proxy() {
 	p="$(printf '%s' "$p" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 	p="${p%/}"
 	[ -n "$p" ] || return 0
+	# S-08: https only -- an http:// proxy prefix would fetch the core
+	# (and its SHA256SUMS) over plaintext, defeating verification.
 	case "$p" in
-		http://*|https://*) ;;
+		https://*) ;;
 		*) return 1 ;;
 	esac
 	case "$p" in
 		*[\'\"\\\$\`\;\|\<\>[:space:][:cntrl:]]*) return 1 ;;
 	esac
-	if ! printf '%s\n' "$p" | grep -Eq '^https?://[^/?#]+'; then
+	if ! printf '%s\n' "$p" | grep -Eq '^https://[^/?#]+'; then
 		return 1
 	fi
 	printf '%s\n' "$p"
@@ -1136,14 +1138,15 @@ normalize_http_url() {
 	local u="${1:-}"
 	u="$(printf '%s' "$u" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 	[ -n "$u" ] || return 1
+	# S-08: https only for subscription / custom data URLs.
 	case "$u" in
-		http://*|https://*) ;;
+		https://*) ;;
 		*) return 1 ;;
 	esac
 	case "$u" in
 		*[\'\"\\\$\`\;\|\<\>[:space:][:cntrl:]]*) return 1 ;;
 	esac
-	if ! printf '%s\n' "$u" | grep -Eq '^https?://[^/?#]+'; then
+	if ! printf '%s\n' "$u" | grep -Eq '^https://[^/?#]+'; then
 		return 1
 	fi
 	printf '%s\n' "$u"
@@ -1417,9 +1420,14 @@ fetch_url() {
 	local url="$1" out="$2" ua="${3:-prism/1.0}" max_time="${4:-90}"
 	local read_to="$max_time"
 	case "$read_to" in ''|*[!0-9]*) read_to=90 ;; esac
+	# S-08: never fetch over plaintext, and never follow a redirect to it.
+	case "$url" in
+		https://*) ;;
+		*) return 1 ;;
+	esac
 	rm -f "$out"
 	if command -v curl >/dev/null 2>&1; then
-		if curl --noproxy '*' --globoff --location --max-redirs 10 --fail --silent --show-error \
+		if curl --noproxy '*' --proto '=https' --proto-redir '=https' --globoff --location --max-redirs 10 --fail --silent --show-error \
 			--connect-timeout 15 --max-time "$read_to" -A "$ua" -o "$out" -- "$url"; then
 			return 0
 		fi
@@ -3631,7 +3639,7 @@ cmd_update_sub() {
 	}
 	local sub_url=""
 	if ! sub_url="$(normalize_http_url "$CFG_SUB_URL")"; then
-		json_error "invalid subscription URL (must start with http:// or https://)"
+		json_error "invalid subscription URL (must start with https://)"
 		return 1
 	fi
 	mkdir -p "$RUNTIME_DIR" "$(dirname "$CFG_PROFILE")"
@@ -4557,8 +4565,15 @@ pick_arm64_asset_url() {
 }
 
 pick_sha256_asset_url() {
-	local urls="$1"
-	printf '%s\n' "$urls" | grep -E '/(SHA256SUMS|sha256sums)(\.txt)?$' | head -n 1 || true
+	local urls="$1" dl_url="${2:-}" u="" base=""
+	# Common checksum asset names (mihomo/sing-box releases vary); the
+	# per-asset "<name>.sha256" form is tried last.
+	u="$(printf '%s\n' "$urls" | grep -Ei '/(SHA256SUMS|sha256sums|checksums?)(\.txt)?$' | head -n 1 || true)"
+	if [ -z "$u" ] && [ -n "$dl_url" ]; then
+		base="$(printf '%s' "$dl_url" | sed 's/[?#].*$//;s|.*/||')"
+		u="$(printf '%s\n' "$urls" | grep -F "/${base}.sha256" | head -n 1 || true)"
+	fi
+	printf '%s\n' "$u"
 }
 
 query_github_release_api() {
@@ -4587,7 +4602,7 @@ query_github_release_api() {
 	[ -n "$tag" ] || return 1
 	dl_url="$(pick_arm64_asset_url "$urls")"
 	[ -n "$dl_url" ] || return 1
-	sha_url="$(pick_sha256_asset_url "$urls")"
+	sha_url="$(pick_sha256_asset_url "$urls" "$dl_url")"
 
 	GH_REL_TAG="$tag"
 	GH_REL_URL="$dl_url"
@@ -4635,7 +4650,7 @@ query_github_release_web() {
 	urls="$(printf '%s\n' "$paths" | sed 's|^|https://github.com|')"
 	dl_url="$(pick_arm64_asset_url "$urls")"
 	[ -n "$dl_url" ] || return 1
-	sha_url="$(pick_sha256_asset_url "$urls")"
+	sha_url="$(pick_sha256_asset_url "$urls" "$dl_url")"
 
 	GH_REL_TAG="$tag"
 	GH_REL_URL="$dl_url"
@@ -4675,13 +4690,22 @@ verify_asset_sha256() {
 	local sha_file="$RUNTIME_DIR/core_sha256.$$" fname expected actual
 	SHA_VERIFY_ERR=""
 
-	[ -n "$sha_url" ] || return 0
-	command -v sha256sum >/dev/null 2>&1 || return 0
+	# S-08 fail-closed: no checksum source, no install. A release without
+	# SHA256SUMS (or an unreachable one) must not silently skip verification
+	# of a binary that will run as root.
+	if [ -z "$sha_url" ]; then
+		SHA_VERIFY_ERR="release provides no SHA256SUMS; refusing unverified core download"
+		return 1
+	fi
+	if ! command -v sha256sum >/dev/null 2>&1; then
+		SHA_VERIFY_ERR="sha256sum unavailable; refusing unverified core download"
+		return 1
+	fi
 
 	if ! fetch_url "$sha_url" "$sha_file" "prism-updater/1.0" 25 2>/dev/null || [ ! -s "$sha_file" ]; then
 		rm -f "$sha_file"
-		log_msg "warning: SHA256SUMS unavailable, skipping hash verification"
-		return 0
+		SHA_VERIFY_ERR="SHA256SUMS download failed; refusing unverified core download"
+		return 1
 	fi
 
 	fname="$(printf '%s' "$asset_url" | sed 's/[?#].*$//;s|.*/||')"
@@ -4692,11 +4716,22 @@ verify_asset_sha256() {
 		sub(/^\.\//, "", n);
 		if (h ~ /^[0-9a-f]{64}$/ && n == f) { print h; exit }
 	}' "$sha_file" 2>/dev/null || true)"
+	if [ -z "$expected" ]; then
+		# Per-asset .sha256 files often contain only the hash.
+		local only_hash
+		only_hash="$(grep -Eo '^[0-9a-fA-F]{64}' "$sha_file" 2>/dev/null | head -n 2 || true)"
+		if [ "$(printf '%s\n' "$only_hash" | grep -c .)" = "1" ]; then
+			expected="$(printf '%s' "$only_hash" | tr 'A-F' 'a-f')"
+		fi
+	fi
 	rm -f "$sha_file"
 
-	[ -n "$expected" ] || return 0
+	if [ -z "$expected" ]; then
+		SHA_VERIFY_ERR="no SHA-256 entry for ${fname} in SHA256SUMS; refusing unverified core download"
+		return 1
+	fi
 	actual="$(sha256sum "$asset_file" 2>/dev/null | awk '{print tolower($1)}' || true)"
-	if [ -n "$actual" ] && [ "$actual" != "$expected" ]; then
+	if [ -z "$actual" ] || [ "$actual" != "$expected" ]; then
 		SHA_VERIFY_ERR="SHA-256 checksum mismatch for ${fname} (expected ${expected}, got ${actual})"
 		return 1
 	fi
@@ -4727,7 +4762,7 @@ parse_gh_overrides() {
 		EFF_GH_PROXY=""
 	elif [ -n "$proxy_arg" ]; then
 		if ! EFF_GH_PROXY="$(normalize_github_proxy "$proxy_arg")"; then
-			GH_OVERRIDE_ERR="invalid GitHub proxy URL (must start with http:// or https://)"
+			GH_OVERRIDE_ERR="invalid GitHub proxy URL (must start with https://)"
 			return 1
 		fi
 	elif [ -n "$EFF_GH_PROXY" ]; then

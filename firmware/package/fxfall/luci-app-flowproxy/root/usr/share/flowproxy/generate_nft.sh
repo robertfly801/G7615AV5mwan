@@ -89,12 +89,23 @@ download_missing_list() {
 	url=$(apply_github_proxy "$raw_url")
 	local tmp_dl="${target}.init.$$"
 	mkdir -p "$(dirname "$target")"
+	# S-13: https only, certificate verification never skipped; without a
+	# verifying downloader this fails closed instead of accepting plaintext.
+	case "$url" in
+		https://*) ;;
+		*) return 1 ;;
+	esac
 	if command -v curl >/dev/null 2>&1; then
-		curl --noproxy '*' --location --max-redirs 3 --fail --silent --show-error \
+		curl --noproxy '*' --proto '=https' --proto-redir '=https' \
+			--location --max-redirs 3 --fail --silent --show-error \
 			--connect-timeout 8 --max-time 25 --max-filesize 8388608 \
 			"$url" -o "$tmp_dl" || { rm -f "$tmp_dl"; return 1; }
+	elif command -v uclient-fetch >/dev/null 2>&1; then
+		uclient-fetch -q -T 15 -O "$tmp_dl" "$url" || { rm -f "$tmp_dl"; return 1; }
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -O "$tmp_dl" "$url" --timeout=15 || { rm -f "$tmp_dl"; return 1; }
 	else
-		wget -q -O "$tmp_dl" "$url" --timeout=15 --no-check-certificate || { rm -f "$tmp_dl"; return 1; }
+		return 1
 	fi
 
 	local valid_cnt

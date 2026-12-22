@@ -1,0 +1,67 @@
+#!/bin/sh
+# Audit S-05: default-service whitelist for the Full edition.
+#
+# Single source of truth for "installed but NOT running by default".
+# These feed services ship in Full for on-demand use; none of them may
+# start on a fresh flash until the owner enables it deliberately:
+#
+#   miniupnpd  UPnP: LAN programs could open WAN port mappings by themselves
+#   ttyd       browser root shell (a second LuCI-equivalent login surface)
+#   samba4     SMB file sharing (see also S-03 autosamba defaults)
+#   wsdd2      WS-Discovery companion of samba4
+#   vlmcsd     KMS emulator (exposure + compliance)
+#   usteer     roaming steering / umdns LAN listener
+#   vsftpd     already disabled in 95-zwrt-g7615av5-tuning (kept here too
+#              so this table stays the complete list)
+#
+# Runs once per fresh install: the marker lives in the system config, so a
+# keep-config sysupgrade does NOT re-disable services the owner enabled,
+# while a factory reset / clean flash applies the whitelist again.
+# To enable one later: turn it on in LuCI and run
+#   /etc/init.d/<service> enable && /etc/init.d/<service> start
+# (the init-script disable below is what guarantees "off" regardless of
+# each feed package's own UCI default, which is not auditable in-tree).
+
+[ "$(uci -q get system.@system[0].zwrt_service_whitelist)" = "1" ] && exit 0
+
+for svc in miniupnpd ttyd samba4 wsdd2 vlmcsd usteer vsftpd; do
+	[ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" disable >/dev/null 2>&1
+done
+
+# Best-effort UCI defaults as well, only where the config already exists
+# (never create a config file for a package that did not ship one).
+if [ -f /etc/config/upnpd ] && uci -q get upnpd.config >/dev/null; then
+	uci -q set upnpd.config.enabled='0'
+	# If the owner enables UPnP later, only the requesting host itself may
+	# map its own ports.
+	uci -q set upnpd.config.secure_mode='1'
+	uci -q commit upnpd
+fi
+if [ -f /etc/config/vlmcsd ] && uci -q get vlmcsd.config >/dev/null; then
+	uci -q set vlmcsd.config.enabled='0'
+	uci -q commit vlmcsd
+fi
+if [ -f /etc/config/usteer ]; then
+	# Section name varies by feed version; set on every usteer section.
+	for sec in $(uci -q show usteer | sed -n "s/^usteer\.\([^.=]*\)=usteer$/\1/p"); do
+		uci -q set "usteer.$sec.enabled=0"
+	done
+	uci -q commit usteer
+fi
+if [ -f /etc/config/ttyd ]; then
+	for sec in $(uci -q show ttyd | sed -n "s/^ttyd\.\([^.=]*\)=ttyd$/\1/p"); do
+		uci -q set "ttyd.$sec.enabled=0"
+	done
+	uci -q commit ttyd
+fi
+if [ -f /etc/config/samba4 ]; then
+	for sec in $(uci -q show samba4 | sed -n "s/^samba4\.\([^.=]*\)=samba4$/\1/p"); do
+		uci -q set "samba4.$sec.enabled=0"
+	done
+	uci -q commit samba4
+fi
+
+uci -q set system.@system[0].zwrt_service_whitelist='1'
+uci -q commit system
+
+exit 0

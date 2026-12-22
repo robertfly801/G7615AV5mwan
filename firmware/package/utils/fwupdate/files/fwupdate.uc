@@ -28,7 +28,7 @@ const STATE_DIR = '/tmp/fwupdate';
 const CHECK_FILE = STATE_DIR + '/check.json';
 const DOWNLOAD_FILE = STATE_DIR + '/download.json';
 const IMAGE = STATE_DIR + '/firmware.bin';
-const DEFAULT_REPO = 'cnjn/immortalwrt';
+const DEFAULT_REPO = 'robertfly801/G7615AV5mwan';
 const CHECK_INTERVAL = 86400;
 const RETRY_INTERVAL = 3600;
 
@@ -36,11 +36,16 @@ function config() {
 	let c = uci.cursor();
 	let s = c.get_all('fwupdate', 'main') || {};
 
+	// Fail closed: auto-check only when explicitly enabled, repo must be
+	// owner/name, and api_url/mirror overrides must be https (S-07).
+	let repo = (s.repo && match(s.repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/))
+		? s.repo : DEFAULT_REPO;
+
 	return {
-		auto_check: s.auto_check != '0',
-		repo: s.repo || DEFAULT_REPO,
-		api_url: s.api_url,
-		mirror: s.mirror,
+		auto_check: s.auto_check == '1',
+		repo,
+		api_url: (s.api_url && substr(s.api_url, 0, 8) == 'https://') ? s.api_url : null,
+		mirror: (s.mirror && substr(s.mirror, 0, 8) == 'https://') ? s.mirror : null,
 		proxy: s.proxy,
 		ignore: s.ignore
 	};
@@ -124,6 +129,14 @@ function curl(cfg, args) {
 
 function release_image(rel) {
 	for (let a in rel.assets || []) {
+		// Exact model match (S-07): only this device's sysupgrade image,
+		// never another model's asset, initramfs, or BootWeb image.
+		let name = lc(a.name || '');
+
+		if (index(name, 'g7615av5') < 0 || index(name, 'sysupgrade') < 0 ||
+		    index(name, 'initramfs') >= 0 || index(name, 'bootweb') >= 0)
+			continue;
+
 		let m = match(a.name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
 
 		if (!m)
@@ -131,11 +144,14 @@ function release_image(rel) {
 
 		let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
 
+		if (!sha256 || substr(a.browser_download_url || '', 0, 8) != 'https://')
+			continue;
+
 		return {
 			name: a.name,
 			url: a.browser_download_url,
 			size: a.size,
-			sha256: sha256 ? sha256[1] : null,
+			sha256: sha256[1],
 			parsed: parse_revision(m[1])
 		};
 	}

@@ -1059,7 +1059,7 @@ int lumen_cmd_compile(void)
 		sanitize_tsv_field(uci_opt_str(ctx, s, "listen_port", ""), lports, sizeof(lports));
 		sanitize_tsv_field(uci_opt_str(ctx, s, "target_ip", ""), tip, sizeof(tip));
 		int base_tport = atoi(uci_opt_str(ctx, s, "target_port", "0"));
-		bool open_fw = uci_opt_bool(ctx, s, "open_fw", true);
+		bool open_fw = uci_opt_bool(ctx, s, "open_fw", false) /* S-09: WAN exposure is opt-in */;
 		const char *acl_mode = uci_opt_str(ctx, s, "acl_mode", "none");
 		char acl_csv[1536];
 		uci_opt_csv(ctx, s, "acl_cidr", acl_csv, sizeof(acl_csv));
@@ -1249,7 +1249,7 @@ int lumen_cmd_compile(void)
 		bool strip_pfx = uci_opt_bool(ctx, s, "strip_prefix", false);
 		const char *pmode = uci_opt_str(ctx, s, "mode", "proxy");
 		const char *burl = uci_opt_str(ctx, s, "backend_url", "");
-		bool tls_insec = uci_opt_bool(ctx, s, "tls_insecure", true);
+		bool tls_insec = uci_opt_bool(ctx, s, "tls_insecure", false) /* S-09: verify backend TLS by default */;
 		sanitize_tsv_field(uci_opt_str(ctx, s, "redirect_target", "-"), rtarget, sizeof(rtarget));
 		int rcode = atoi(uci_opt_str(ctx, s, "redirect_code", "301"));
 		sanitize_tsv_field(uci_opt_str(ctx, s, "host_override", "-"), hover, sizeof(hover));
@@ -1260,7 +1260,7 @@ int lumen_cmd_compile(void)
 				continue;
 		}
 		uci_opt_pipe_headers(ctx, s, "custom_header", chdrs, sizeof(chdrs));
-		bool open_fw = uci_opt_bool(ctx, s, "open_fw", true);
+		bool open_fw = uci_opt_bool(ctx, s, "open_fw", false) /* S-09: WAN exposure is opt-in */;
 		const char *acl_mode = uci_opt_str(ctx, s, "acl_mode", "none");
 		const char *acl_action = uci_opt_str(ctx, s, "acl_action", "403");
 		char acl_csv[1536], dom_csv[1024];

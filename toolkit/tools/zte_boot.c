@@ -7,10 +7,27 @@
  *   - First half  [0, size/2)     : bootweb-g7615av5.uImage (first good block)
  *   - Second half [size/2, size)  : 56-byte ZXBW state page (last good block)
  *
+ * Bad-block policy (audit M4): this tool SKIPS bad blocks when placing
+ * BootWeb (first good block) and the ZXBW state (last good block),
+ * because both placements are defined relative to good blocks.
+ * mtd_flash deliberately does the opposite (abort before erase; the
+ * caller retries at a shifted offset) because it writes contiguous
+ * images. Do not "unify" the two without changing both callers.
+ *
+ * Audit M1 (not closed here): the whole 6 MiB middle partition is
+ * userland-writable in the BootWeb layout. Splitting it in the DTS
+ * (RW bootweb/state sub-ranges, RO rest) is deferred: BootWeb's
+ * runtime FDT patcher matches partition nodes by name/offset and
+ * its exact transform is unverified, so renaming/splitting middle
+ * risks breaking the unified-layout boot. See NOTES / owner decision.
+ *
  * Usage:
  *   zte-boot [status]
  *   zte-boot [mode] <owrt|bootweb|oem>
- *   zte-boot update-bootweb <bootweb-g7615av5.uImage>
+ *   zte-boot update-bootweb <bootweb-g7615av5.uImage> --i-understand-unsigned
+ *     (CRC32 only, no signature yet -- audit S-10; the flag is a deliberate
+ *      acknowledgement, not a substitute for signing. See
+ *      docs/SECURITY-DEFAULTS.md.)
  */
 
 #include <errno.h>
@@ -38,6 +55,36 @@
 #define UIMG_MIN_SIZE   4096U
 #define UIMG_MAX_SIZE   262144U
 #define EXPECTED_NAME   "G7615AV5 BootWeb"
+
+/* Audit M5: bind to the exact expected geometry, not just the name.
+ * Keep in sync with firmware lib/functions/zte_layout.sh. */
+#define MIDDLE_OFFSET   0x01100000U
+#define MIDDLE_SIZE     0x00600000U
+#define MIDDLE_ERASE    0x00020000U
+
+/* Path overrides exist only so the logic can be exercised against
+ * fixtures in local tests; production builds use the defaults. */
+#ifndef ZTE_BOOT_PROC_MTD
+#define ZTE_BOOT_PROC_MTD "/proc/mtd"
+#endif
+#ifndef ZTE_BOOT_SYSFS_MTD
+#define ZTE_BOOT_SYSFS_MTD "/sys/class/mtd"
+#endif
+#ifndef ZTE_BOOT_DEV_DIR
+#define ZTE_BOOT_DEV_DIR "/dev"
+#endif
+
+enum zxbw_read {
+	ZXBW_OK      = 0,   /* magic+version+CRC valid */
+	ZXBW_ABSENT  = 1,   /* state block erased (all 0xff): never written */
+	ZXBW_CORRUPT = 2,   /* something is there but it is not valid ZXBW */
+	ZXBW_IOERR   = -1,  /* read/bad-block query failed */
+};
+enum bootweb_check {
+	BW_INSTALLED = 1,
+	BW_ABSENT    = 0,   /* no BootWeb uImage in the first good block */
+	BW_CORRUPT   = -1,  /* BootWeb-looking header, CRC/field mismatch, or IO error */
+};
 
 enum {
 	MODE_OWRT    = 0,
@@ -117,77 +164,225 @@ static int pwrite_full(int fd, const void *buf, size_t len, off_t off)
 	return 0;
 }
 
+
+static void dev_path(char *buf, size_t len, int mtd_idx)
+{
+	snprintf(buf, len, "%s/mtd%d", ZTE_BOOT_DEV_DIR, mtd_idx);
+}
+
+/* The opened device must really be the MTD partition /proc/mtd said
+ * it is (guards against a same-named regular file / wrong node). */
+static int check_mtd_geometry(int fd, uint32_t size, uint32_t erasesize)
+{
+#ifdef ZTE_BOOT_TEST_FAKE_MTD
+	(void)fd; (void)size; (void)erasesize;
+	return 0;
+#else
+	struct mtd_info_user mi;
+	if (ioctl(fd, MEMGETINFO, &mi) != 0)
+		return -1;
+	if (mi.size != size || mi.erasesize != erasesize)
+		return -1;
+	return 0;
+#endif
+}
+
+
+static int erase_block(int fd, uint32_t off, uint32_t len)
+{
+#ifdef ZTE_BOOT_TEST_FAKE_MTD
+	(void)fd; (void)off; (void)len;
+	return 0;
+#else
+	struct erase_info_user ei;
+	ei.start = off;
+	ei.length = len;
+	return ioctl(fd, MEMERASE, &ei);
+#endif
+}
+
 static int find_middle_mtd(int *idx_out, uint32_t *size_out, uint32_t *erase_out)
 {
-	FILE *fp = fopen("/proc/mtd", "r");
+	FILE *fp = fopen(ZTE_BOOT_PROC_MTD, "r");
 	if (!fp) {
-		perror("fopen /proc/mtd");
+		perror("fopen " ZTE_BOOT_PROC_MTD);
 		return -1;
 	}
 	char line[256];
-	int found = -1;
+	int matches = 0;
 	while (fgets(line, sizeof(line), fp)) {
 		int idx = -1;
 		unsigned long sz = 0, er = 0;
 		char name[64] = {0};
 		if (sscanf(line, "mtd%d: %lx %lx \"%63[^\"]\"", &idx, &sz, &er, name) == 4) {
 			if (strcmp(name, "middle") == 0 || strcmp(name, "middleware") == 0) {
+				matches++;
 				*idx_out = idx;
 				*size_out = (uint32_t)sz;
 				*erase_out = (uint32_t)er;
-				found = 0;
-				break;
 			}
 		}
 	}
 	fclose(fp);
-	return found;
-}
-
-static int is_bad_block(int fd, uint32_t off)
-{
-	__kernel_loff_t pos = (__kernel_loff_t)off;
-	int rc = ioctl(fd, MEMGETBADBLOCK, &pos);
-	return (rc > 0) ? 1 : 0;
-}
-
-static int check_bootweb_installed(int fd, uint32_t size, uint32_t erasesize)
-{
-	uint32_t half = size / 2;
-	uint8_t hdr[UIMG_HDR_SIZE];
-	for (uint32_t off = 0; off + erasesize <= half; off += erasesize) {
-		if (is_bad_block(fd, off))
-			continue;
-		if (pread_full(fd, hdr, sizeof(hdr), (off_t)off) != 0)
-			return 0;
-		if (rd_be32(hdr) == UIMG_MAGIC &&
-		    rd_be32(hdr + 16) == UIMG_LOAD_ADDR &&
-		    strncmp((const char *)(hdr + 32), EXPECTED_NAME, strlen(EXPECTED_NAME)) == 0)
-			return 1;
-		return 0;
+	if (matches == 0) {
+		fprintf(stderr, "Error: no 'middle' MTD partition in " ZTE_BOOT_PROC_MTD "\n");
+		return -1;
+	}
+	if (matches > 1) {
+		fprintf(stderr, "Error: %d 'middle' MTD partitions; refusing to guess\n", matches);
+		return -1;
+	}
+	if (*size_out != MIDDLE_SIZE || *erase_out != MIDDLE_ERASE) {
+		fprintf(stderr,
+			"Error: 'middle' geometry size=0x%x erasesize=0x%x, expected "
+			"size=0x%x erasesize=0x%x; refusing\n",
+			*size_out, *erase_out, MIDDLE_SIZE, MIDDLE_ERASE);
+		return -1;
+	}
+	/* /proc/mtd carries no offset; sysfs does. Fail closed if the
+	 * offset cannot be confirmed to be the expected middle slot. */
+	char off_path[128];
+	snprintf(off_path, sizeof(off_path), "%s/mtd%d/offset",
+		 ZTE_BOOT_SYSFS_MTD, *idx_out);
+	FILE *of = fopen(off_path, "r");
+	unsigned long long off = 0;
+	int off_ok = of && fscanf(of, "%llu", &off) == 1;
+	if (of)
+		fclose(of);
+	if (!off_ok || off != MIDDLE_OFFSET) {
+		fprintf(stderr,
+			"Error: 'middle' offset %s (expected 0x%x); refusing\n",
+			off_ok ? "mismatch" : "unreadable", MIDDLE_OFFSET);
+		return -1;
 	}
 	return 0;
 }
 
+/* Returns 1 bad, 0 good, -1 query failed. A failed query must never
+ * be silently treated as "good" (audit M5). */
+static int is_bad_block(int fd, uint32_t off)
+{
+#ifdef ZTE_BOOT_TEST_FAKE_MTD
+	(void)fd; (void)off;
+	return 0;
+#else
+	__kernel_loff_t pos = (__kernel_loff_t)off;
+	int rc = ioctl(fd, MEMGETBADBLOCK, &pos);
+	if (rc > 0)
+		return 1;
+	if (rc == 0)
+		return 0;
+	return -1;
+#endif
+}
+
+/* Full validation (audit M5): header CRC, data CRC, size/address/
+ * arch/type/name -- the same set cmd_update_bootweb enforces on
+ * write. A header that merely looks like BootWeb but fails CRC is
+ * BW_CORRUPT, never "installed". The image may span erase blocks
+ * with bad blocks skipped, mirroring the write placement. */
+static int check_bootweb_installed(int fd, uint32_t size, uint32_t erasesize)
+{
+	uint32_t half = size / 2;
+	uint8_t hdr[UIMG_HDR_SIZE];
+	uint32_t first_off = 0;
+	int found = 0;
+	for (uint32_t off = 0; off + erasesize <= half; off += erasesize) {
+		int bad = is_bad_block(fd, off);
+		if (bad < 0)
+			return BW_CORRUPT;
+		if (bad)
+			continue;
+		if (pread_full(fd, hdr, sizeof(hdr), (off_t)off) != 0)
+			return BW_CORRUPT;
+		first_off = off;
+		found = 1;
+		break;
+	}
+	if (!found)
+		return BW_CORRUPT;
+	if (rd_be32(hdr) != UIMG_MAGIC)
+		return BW_ABSENT;
+	/* Magic present: from here on any mismatch is corruption, not
+	 * absence -- something BootWeb-shaped was written and damaged. */
+	uint8_t hdr_copy[UIMG_HDR_SIZE];
+	memcpy(hdr_copy, hdr, sizeof(hdr_copy));
+	uint32_t hcrc = rd_be32(hdr_copy + 4);
+	memset(hdr_copy + 4, 0, 4);
+	uint32_t data_sz = rd_be32(hdr + 12);
+	if (crc32_ieee(hdr_copy, UIMG_HDR_SIZE) != hcrc ||
+	    data_sz < UIMG_MIN_SIZE - UIMG_HDR_SIZE ||
+	    data_sz > UIMG_MAX_SIZE - UIMG_HDR_SIZE ||
+	    rd_be32(hdr + 16) != UIMG_LOAD_ADDR ||
+	    rd_be32(hdr + 20) != UIMG_LOAD_ADDR ||
+	    hdr[29] != UIMG_ARCH_ARM64 || hdr[30] != UIMG_TYPE_STND ||
+	    strncmp((const char *)(hdr + 32), EXPECTED_NAME,
+		    strlen(EXPECTED_NAME)) != 0)
+		return BW_CORRUPT;
+
+	size_t total = (size_t)data_sz + UIMG_HDR_SIZE;
+	uint8_t *buf = (uint8_t *)malloc(total);
+	if (!buf)
+		return BW_CORRUPT;
+	size_t got = 0;
+	int rc = BW_CORRUPT;
+	for (uint32_t off = first_off; off + erasesize <= half && got < total;
+	     off += erasesize) {
+		int bad = is_bad_block(fd, off);
+		if (bad < 0)
+			goto out;
+		if (bad)
+			continue;
+		size_t chunk = total - got;
+		if (chunk > erasesize)
+			chunk = erasesize;
+		if (pread_full(fd, buf + got, chunk, (off_t)off) != 0)
+			goto out;
+		got += chunk;
+	}
+	if (got == total &&
+	    crc32_ieee(buf + UIMG_HDR_SIZE, data_sz) == rd_be32(hdr + 24))
+		rc = BW_INSTALLED;
+out:
+	free(buf);
+	return rc;
+}
+
+/* Only the last good block of the second half is authoritative
+ * (mirrors write_zxbw_state). Distinguishes absent / corrupt / IO
+ * error so callers never mask damage as "owrt (default)" (M5). */
 static int read_zxbw_state(int fd, uint32_t size, uint32_t erasesize, uint8_t state_out[ZXBW_TOTAL_LEN])
 {
 	uint32_t half = size / 2;
 	uint8_t page[NAND_PAGE_SIZE];
 	for (uint32_t off = size; off >= half + erasesize; ) {
 		off -= erasesize;
-		if (is_bad_block(fd, off))
+		int bad = is_bad_block(fd, off);
+		if (bad < 0)
+			return ZXBW_IOERR;
+		if (bad)
 			continue;
 		if (pread_full(fd, page, sizeof(page), (off_t)off) != 0)
-			return -1;
-		if (rd_le32(page) != ZXBW_MAGIC || rd_le32(page + 4) != ZXBW_VERSION)
-			return -1;
-		uint32_t calc = crc32_ieee(page, ZXBW_DATA_LEN);
-		if (calc != rd_le32(page + ZXBW_DATA_LEN))
-			return -1;
+			return ZXBW_IOERR;
+		int erased = 1;
+		for (size_t i = 0; i < sizeof(page); i++) {
+			if (page[i] != 0xff) {
+				erased = 0;
+				break;
+			}
+		}
+		if (erased)
+			return ZXBW_ABSENT;
+		if (rd_le32(page) != ZXBW_MAGIC ||
+		    rd_le32(page + 4) != ZXBW_VERSION)
+			return ZXBW_CORRUPT;
+		if (crc32_ieee(page, ZXBW_DATA_LEN) !=
+		    rd_le32(page + ZXBW_DATA_LEN))
+			return ZXBW_CORRUPT;
 		memcpy(state_out, page, ZXBW_TOTAL_LEN);
-		return 0;
+		return ZXBW_OK;
 	}
-	return -1;
+	return ZXBW_IOERR; /* no good block in the state half */
 }
 
 
@@ -203,7 +398,7 @@ static int read_zxbw_state(int fd, uint32_t size, uint32_t erasesize, uint8_t st
  */
 static int oem_boot_safe(void)
 {
-	FILE *f = fopen("/proc/mtd", "r");
+	FILE *f = fopen(ZTE_BOOT_PROC_MTD, "r");
 	if (!f)
 		return 0;
 	char line[256];
@@ -235,11 +430,16 @@ static int write_zxbw_state(int mtd_idx, uint32_t size, uint32_t erasesize, cons
 	 * including the zx_bootweb_ctl symlink name. */
 	if (rd_le32(state + 8) == MODE_OEM && !oem_boot_safe())
 		return -1;
-	char dev[32];
-	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd_idx);
+	char dev[64];
+	dev_path(dev, sizeof(dev), mtd_idx);
 	int fd = open(dev, O_RDWR);
 	if (fd < 0) {
 		fprintf(stderr, "Error: cannot open %s read-write: %s\n", dev, strerror(errno));
+		return -1;
+	}
+	if (check_mtd_geometry(fd, size, erasesize) != 0) {
+		fprintf(stderr, "Error: %s geometry mismatch; refusing to write ZXBW\n", dev);
+		close(fd);
 		return -1;
 	}
 
@@ -255,12 +455,14 @@ static int write_zxbw_state(int mtd_idx, uint32_t size, uint32_t erasesize, cons
 	int ok = -1;
 	for (uint32_t off = size; off >= half + erasesize; ) {
 		off -= erasesize;
-		if (is_bad_block(fd, off))
+		int bad = is_bad_block(fd, off);
+		if (bad < 0) {
+			fprintf(stderr, "Error: bad-block query failed on %s @ 0x%x\n", dev, off);
+			break;
+		}
+		if (bad)
 			continue;
-		struct erase_info_user ei;
-		ei.start = off;
-		ei.length = erasesize;
-		if (ioctl(fd, MEMERASE, &ei) != 0) {
+		if (erase_block(fd, off, erasesize) != 0) {
 			fprintf(stderr, "Error: MEMERASE failed on %s @ 0x%x: %s\n", dev, off, strerror(errno));
 			break;
 		}
@@ -279,31 +481,61 @@ static int write_zxbw_state(int mtd_idx, uint32_t size, uint32_t erasesize, cons
 
 static int cmd_status(int mtd_idx, uint32_t size, uint32_t erasesize)
 {
-	char dev[32];
-	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd_idx);
+	char dev[64];
+	dev_path(dev, sizeof(dev), mtd_idx);
 	int fd = open(dev, O_RDONLY);
 	if (fd < 0) {
 		perror(dev);
 		return 1;
 	}
+	if (check_mtd_geometry(fd, size, erasesize) != 0) {
+		fprintf(stderr, "Error: %s geometry mismatch\n", dev);
+		close(fd);
+		return 1;
+	}
 	int installed = check_bootweb_installed(fd, size, erasesize);
 	uint8_t st[ZXBW_TOTAL_LEN];
-	int has_st = (read_zxbw_state(fd, size, erasesize, st) == 0);
+	int zrc = read_zxbw_state(fd, size, erasesize, st);
 	close(fd);
 
-	const char *mode_str = "owrt (default)";
-	if (has_st) {
+	int rc = 0;
+	const char *mode_str;
+	char mode_buf[64];
+	if (zrc == ZXBW_OK) {
 		uint32_t m = rd_le32(st + 8);
-		if (m == MODE_OEM)
+		if (m == MODE_OWRT)
+			mode_str = "owrt";
+		else if (m == MODE_OEM)
 			mode_str = "oem";
 		else if (m == MODE_BOOTWEB)
 			mode_str = "bootweb";
-		else
-			mode_str = "owrt";
+		else {
+			snprintf(mode_buf, sizeof(mode_buf),
+				 "unknown (raw=0x%08x)", m);
+			mode_str = mode_buf;
+			rc = 1;
+		}
+	} else if (zrc == ZXBW_ABSENT) {
+		mode_str = "owrt (default, no ZXBW state)";
+	} else if (zrc == ZXBW_CORRUPT) {
+		mode_str = "unknown (ZXBW state corrupt)";
+		rc = 1;
+	} else {
+		mode_str = "unknown (ZXBW read error)";
+		rc = 1;
 	}
 	printf("boot_mode: %s\n", mode_str);
-	printf("bootweb: %s (mtd%d)\n", installed ? "installed" : "not_installed", mtd_idx);
-	return 0;
+	printf("zxbw_state: %s\n",
+	       zrc == ZXBW_OK ? "ok" :
+	       zrc == ZXBW_ABSENT ? "absent" :
+	       zrc == ZXBW_CORRUPT ? "corrupt" : "io_error");
+	printf("bootweb: %s (mtd%d)\n",
+	       installed == BW_INSTALLED ? "installed" :
+	       installed == BW_ABSENT ? "not_installed" : "corrupt",
+	       mtd_idx);
+	if (installed == BW_CORRUPT)
+		rc = 1;
+	return rc;
 }
 
 static int cmd_mode(int mtd_idx, uint32_t size, uint32_t erasesize, const char *target)
@@ -320,22 +552,45 @@ static int cmd_mode(int mtd_idx, uint32_t size, uint32_t erasesize, const char *
 		return 1;
 	}
 
-	char dev[32];
-	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd_idx);
+	char dev[64];
+	dev_path(dev, sizeof(dev), mtd_idx);
 	int fd = open(dev, O_RDONLY);
 	if (fd < 0) {
 		perror(dev);
 		return 1;
 	}
-	if (!check_bootweb_installed(fd, size, erasesize)) {
+	if (check_mtd_geometry(fd, size, erasesize) != 0) {
 		close(fd);
-		fprintf(stderr, "Error: BootWeb is not installed in %s.\n", dev);
+		fprintf(stderr, "Error: %s geometry mismatch\n", dev);
+		return 1;
+	}
+	int installed = check_bootweb_installed(fd, size, erasesize);
+	if (installed != BW_INSTALLED) {
+		close(fd);
+		fprintf(stderr, "Error: BootWeb is %s in %s; refusing mode change.\n",
+			installed == BW_CORRUPT ? "corrupt" : "not installed", dev);
 		return 1;
 	}
 	uint8_t st[ZXBW_TOTAL_LEN];
 	memset(st, 0, sizeof(st));
-	(void)read_zxbw_state(fd, size, erasesize, st);
+	int zrc = read_zxbw_state(fd, size, erasesize, st);
 	close(fd);
+	if (zrc == ZXBW_ABSENT) {
+		/* Never-written state: initializing from zero is the
+		 * defined first-write path, but say so out loud. */
+		fprintf(stderr,
+			"Warning: no ZXBW state present; initializing a fresh state block.\n");
+		memset(st, 0, sizeof(st));
+	} else if (zrc != ZXBW_OK) {
+		/* Never zero-and-overwrite a corrupt/unreadable state:
+		 * unknown fields (trial counters etc.) would be lost
+		 * and the damage masked (audit M5). */
+		fprintf(stderr,
+			"Error: ZXBW state is %s; refusing to overwrite it. "
+			"Inspect with 'zte-boot status' first.\n",
+			zrc == ZXBW_CORRUPT ? "corrupt" : "unreadable");
+		return 1;
+	}
 
 	wr_le32(st + 8, mode_val);
 	if (write_zxbw_state(mtd_idx, size, erasesize, st) != 0)
@@ -391,12 +646,18 @@ static int cmd_update_bootweb(int mtd_idx, uint32_t size, uint32_t erasesize, co
 		return 1;
 	}
 
-	char dev[32];
-	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd_idx);
+	char dev[64];
+	dev_path(dev, sizeof(dev), mtd_idx);
 	int fd = open(dev, O_RDWR);
 	if (fd < 0) {
 		free(buf);
 		fprintf(stderr, "Error: cannot open %s read-write: %s\n", dev, strerror(errno));
+		return 1;
+	}
+	if (check_mtd_geometry(fd, size, erasesize) != 0) {
+		fprintf(stderr, "Error: %s geometry mismatch; refusing update\n", dev);
+		close(fd);
+		free(buf);
 		return 1;
 	}
 
@@ -410,10 +671,17 @@ static int cmd_update_bootweb(int mtd_idx, uint32_t size, uint32_t erasesize, co
 	}
 
 	for (uint32_t off = 0; off + erasesize <= half && written < pad_sz; off += erasesize) {
-		if (is_bad_block(fd, off))
+		int bad = is_bad_block(fd, off);
+		if (bad < 0) {
+			fprintf(stderr, "Error: bad-block query failed on %s @ 0x%x\n", dev, off);
+			free(vbuf);
+			close(fd);
+			free(buf);
+			return 1;
+		}
+		if (bad)
 			continue;
-		struct erase_info_user ei = { .start = off, .length = erasesize };
-		if (ioctl(fd, MEMERASE, &ei) != 0) {
+		if (erase_block(fd, off, erasesize) != 0) {
 			fprintf(stderr, "Error: MEMERASE failed on %s @ 0x%x\n", dev, off);
 			free(vbuf);
 			close(fd);
@@ -449,17 +717,15 @@ static int cmd_update_bootweb(int mtd_idx, uint32_t size, uint32_t erasesize, co
 
 static void usage(const char *prog)
 {
-	fprintf(stderr, "Usage: %s {status|[mode] <owrt|bootweb|oem>|update-bootweb <bootweb.uImage>}\n", prog);
+	fprintf(stderr, "Usage: %s {status|[mode] <owrt|bootweb|oem>|update-bootweb <bootweb.uImage> --i-understand-unsigned}\n", prog);
 }
 
 int main(int argc, char **argv)
 {
 	int mtd_idx = -1;
 	uint32_t size = 0, erasesize = 0;
-	if (find_middle_mtd(&mtd_idx, &size, &erasesize) != 0 || size < 0x100000 || erasesize != 0x20000) {
-		fprintf(stderr, "Error: MTD partition 'middle' (erasesize=0x20000) not found in /proc/mtd\n");
+	if (find_middle_mtd(&mtd_idx, &size, &erasesize) != 0)
 		return 1;
-	}
 
 	if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0))
 		return cmd_status(mtd_idx, size, erasesize);
@@ -470,8 +736,17 @@ int main(int argc, char **argv)
 	if (argc == 3 && strcmp(argv[1], "mode") == 0)
 		return cmd_mode(mtd_idx, size, erasesize, argv[2]);
 
-	if (argc == 3 && strcmp(argv[1], "update-bootweb") == 0)
+	if (argc == 4 && strcmp(argv[1], "update-bootweb") == 0 &&
+	    strcmp(argv[3], "--i-understand-unsigned") == 0)
 		return cmd_update_bootweb(mtd_idx, size, erasesize, argv[2]);
+	if (argc >= 3 && strcmp(argv[1], "update-bootweb") == 0) {
+		fprintf(stderr,
+			"Refusing: BootWeb images are CRC-checked only, not signed (S-10).\n"
+			"Only update from an image you built/verified yourself, then re-run with\n"
+			"  %s update-bootweb %s --i-understand-unsigned\n",
+			argv[0], argv[2]);
+		return 1;
+	}
 
 	usage(argv[0]);
 	return 1;

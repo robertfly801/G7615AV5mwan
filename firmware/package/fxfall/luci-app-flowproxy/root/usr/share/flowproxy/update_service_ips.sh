@@ -96,15 +96,16 @@ download_url_to() {
 	local raw_url="$1" out="$2" max_bytes="${3:-8388608}"
 	local url attempt=0
 	url=$(apply_github_proxy "$raw_url")
+	# S-13: https only (see generate_nft.sh).
 	case "$url" in
-		http://*|https://*) ;;
+		https://*) ;;
 		*) return 1 ;;
 	esac
 	while [ "$attempt" -lt 2 ]; do
 		attempt=$((attempt + 1))
 		rm -f "$out"
 		if curl_supports_http; then
-			if curl --noproxy '*' --proto '=http,https' --location --max-redirs 4 \
+			if curl --noproxy '*' --proto '=https' --proto-redir '=https' --location --max-redirs 4 \
 				--fail --silent --show-error --connect-timeout 10 --max-time 50 \
 				--max-filesize "$max_bytes" "$url" -o "$out"; then
 				return 0
@@ -120,7 +121,7 @@ download_url_to() {
 				return 1
 			fi
 		else
-			if wget -q -O "$out" "$url" --timeout=30 --no-check-certificate; then
+			if wget -q -O "$out" "$url" --timeout=30; then
 				local sz
 				sz=$(wc -c < "$out" 2>/dev/null | tr -d ' ')
 				if [ -n "$sz" ] && [ "$sz" -le "$max_bytes" ]; then

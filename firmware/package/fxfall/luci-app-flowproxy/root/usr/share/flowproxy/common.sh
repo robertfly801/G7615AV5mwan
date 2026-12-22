@@ -116,8 +116,10 @@ apply_github_proxy() {
 	proxy=$(printf '%s' "$proxy" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s#/*$##')
 	[ -n "$proxy" ] || { printf '%s\n' "$url"; return 0; }
 
+	# S-13: an http:// proxy prefix would downgrade the fetch to plaintext;
+	# ignore it (direct https) rather than silently weakening verification.
 	case "$proxy" in
-		http://*|https://*) ;;
+		https://*) ;;
 		*) printf '%s\n' "$url"; return 0 ;;
 	esac
 

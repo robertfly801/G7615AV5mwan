@@ -447,7 +447,7 @@ def open_telnet_via_zteonu(zteonu_path: Path, ip: str, http_port: int, web_user:
         m = re.search(r"temp user:\s*(\S+),\s*pass:\s*(\S+)", out)
         if m:
             user, pwd = m.group(1), m.group(2)
-            print(f"[+] Telnet opened: user={user}, pass={pwd}")
+            print(f"[+] Telnet opened: user={user} (password not printed, S-15)")
             return user, pwd
     except Exception as e:
         out = str(e)
@@ -462,6 +462,21 @@ def open_telnet_via_zteonu(zteonu_path: Path, ip: str, http_port: int, web_user:
         return "root", "Zte521"
     except Exception:
         raise RuntimeError(f"zteOnu failed to obtain temp telnet credentials (and root/Zte521 port 23 login failed):\n{out}")
+
+
+def make_private_dir(path: Path) -> Path:
+    """Create a backup directory readable only by the current user (S-15).
+
+    Full MTD backups contain sensitive partitions (usercfg etc.), so the
+    directory is 0700 and callers run with umask 077 for the files inside.
+    On Windows chmod is best-effort; the ACL of the parent still applies.
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    return path
 
 
 def sha256_file(path: Path) -> str:
@@ -509,15 +524,21 @@ def main():
     parser.add_argument("--web-user", default="CMCCAdmin", help="Web super admin username")
     parser.add_argument("--web-pass", default="aDm8H%MdA", help="Web super admin password")
     parser.add_argument("--telnet-user", default="", help="Existing Telnet username (skip zteOnu if set)")
-    parser.add_argument("--telnet-pass", default="", help="Existing Telnet password")
+    parser.add_argument("--telnet-pass", default="",
+                        help="Existing Telnet password (visible in process list; prefer --telnet-pass-stdin)")
+    parser.add_argument("--telnet-pass-stdin", action="store_true",
+                        help="Read the Telnet password from the first line of stdin (S-15)")
     parser.add_argument("--zteonu", default=str(REPO_ROOT / "tools" / "zteOnu.exe"), help="Path to zteOnu.exe")
     parser.add_argument("--out-root", default=str(REPO_ROOT / "backups"), help="Backup root directory")
     parser.add_argument("--bind-ip", default="", help="Local source IP to bind (auto-detected if omitted)")
     parser.add_argument("--tftp-port", type=int, default=6969, help="Local TFTP UDP port (used only if --use-tftp)")
     parser.add_argument("--use-tftp", action="store_true", help="Force legacy inbound UDP TFTP instead of outbound TCP")
     args = parser.parse_args()
+    os.umask(0o077)  # backup files are private by default (S-15)
 
     t_user, t_pass = args.telnet_user, args.telnet_pass
+    if args.telnet_pass_stdin:
+        t_pass = sys.stdin.readline().rstrip("\r\n")
     if not t_user:
         t_user, t_pass = open_telnet_via_zteonu(
             Path(args.zteonu), args.ip, args.http_port, args.web_user, args.web_pass
@@ -549,8 +570,9 @@ def main():
         mac_str = mac_hex.group(1).strip().replace(" ", "").upper()
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_dir = Path(args.out_root) / f"G7615AV5_{sn_str}_{mac_str}_{ts}"
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir = make_private_dir(
+        Path(args.out_root) / f"G7615AV5_{sn_str}_{mac_str}_{ts}")
+    print("[!] Backup contains sensitive partitions; keep it private (0700).")
     print(f"[+] Backup directory: {backup_dir}")
 
     (backup_dir / "proc_mtd.txt").write_text(proc_mtd + "\n", encoding="utf-8")

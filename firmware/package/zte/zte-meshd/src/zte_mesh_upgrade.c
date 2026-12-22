@@ -31,7 +31,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define TP_DEFAULT_ENC_PWD "0wL8r6hc9TefbwK"
+/* S-14: no known default password. An unset node gets a fresh random
+ * password (below), reported once in the upgrade state message. */
 #define TP_ORG_KEY         "RDpbLfCPsJZ7fiv"
 #define TP_ORG_DICT \
 	"yLwVl0zKqws7LgKPRQ84Mdt708T1qQ3Ha7xv3H7NyU84p21BriUWBU43odz3iP4r" \
@@ -67,13 +68,19 @@ static void json_escape(const char *src, char *dst, size_t dst_sz)
 	dst[o] = '\0';
 }
 
+/* Set once a random node password is installed (S-14); appended to every
+ * later state message so a mid-upgrade failure cannot strand the user
+ * with an unknown password. */
+static char g_generated_pwd[32];
+
 static void write_state(const char *state_path, const char *node_id, const char *proto,
 			const char *stage, bool active, bool ok, int progress,
 			uint64_t sent_bytes, uint64_t total_bytes, int wait_time,
 			const char *msg, const char *err)
 {
 	char tmp_path[256];
-	char j_nid[96], j_proto[48], j_stage[48], j_msg[256], j_err[256];
+	char j_nid[96], j_proto[48], j_stage[48], j_msg[512], j_err[256];
+	char msg_full[512];
 	FILE *fp;
 
 	if (!state_path || !state_path[0])
@@ -82,11 +89,18 @@ static void write_state(const char *state_path, const char *node_id, const char 
 	fp = fopen(tmp_path, "wb");
 	if (!fp)
 		return;
+	/* State may carry a one-time generated node password (S-14). */
+	(void)fchmod(fileno(fp), 0600);
 
 	json_escape(node_id, j_nid, sizeof(j_nid));
 	json_escape(proto, j_proto, sizeof(j_proto));
 	json_escape(stage, j_stage, sizeof(j_stage));
-	json_escape(msg, j_msg, sizeof(j_msg));
+	if (g_generated_pwd[0] != '\0' && (!msg || !strstr(msg, g_generated_pwd)))
+		snprintf(msg_full, sizeof(msg_full), "%s 节点新管理密码（随机生成，请立即保存）：%s",
+			 msg ? msg : "", g_generated_pwd);
+	else
+		snprintf(msg_full, sizeof(msg_full), "%s", msg ? msg : "");
+	json_escape(msg_full, j_msg, sizeof(j_msg));
 	json_escape(err, j_err, sizeof(j_err));
 
 	fprintf(fp,
@@ -360,6 +374,35 @@ static const char *tp_upgrade_err_desc(int code)
 	}
 }
 
+static bool gen_random_password(char *out, size_t out_sz)
+{
+	static const char cs[] =
+		"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+	const size_t want = 16;
+	unsigned char rnd[16];
+	FILE *fp;
+	size_t got = 0;
+
+	if (out_sz <= want)
+		return false;
+	fp = fopen("/dev/urandom", "rb");
+	if (!fp)
+		return false;
+	while (got < want) {
+		size_t n = fread(rnd + got, 1, want - got, fp);
+		if (n == 0) {
+			fclose(fp);
+			return false;
+		}
+		got += n;
+	}
+	fclose(fp);
+	for (size_t i = 0; i < want; i++)
+		out[i] = cs[rnd[i] % (sizeof(cs) - 1)];
+	out[want] = '\0';
+	return true;
+}
+
 static void read_and_unlink_pass(const char *pass_file, char *plain, size_t plain_sz)
 {
 	plain[0] = '\0';
@@ -380,6 +423,7 @@ static int run_tp_upgrade(const char *node_id, const char *ip, const char *fw_pa
 			  const char *state_path, const char *pass_file, bool dry_run)
 {
 	char plain_pwd[128];
+	char generated_pwd[32] = {0};
 	char enc_pwd[160];
 	char req_body[320];
 	char resp[8192];
@@ -410,7 +454,11 @@ static int run_tp_upgrade(const char *node_id, const char *ip, const char *fw_pa
 	if (plain_pwd[0] != '\0')
 		tp_org_auth_pwd(plain_pwd, enc_pwd, sizeof(enc_pwd));
 	else
-		snprintf(enc_pwd, sizeof(enc_pwd), "%s", TP_DEFAULT_ENC_PWD);
+		/* No password supplied: probe with an empty-password encoding.
+		 * An unset node answers -40405 and is then given a random
+		 * password; a node already set (incl. by the old known-default
+		 * flow) requires the user to supply its password. */
+		tp_org_auth_pwd("", enc_pwd, sizeof(enc_pwd));
 
 	snprintf(req_body, sizeof(req_body),
 		 "{\"method\":\"do\",\"login\":{\"password\":\"%s\"}}", enc_pwd);
@@ -425,14 +473,24 @@ static int run_tp_upgrade(const char *node_id, const char *ip, const char *fw_pa
 	const char *body = http_body_ptr(resp);
 	if (!json_get_str(body, "stok", stok, sizeof(stok))) {
 		bool has_code = json_get_int(body, "code", &sub_code);
-		if (has_code && sub_code == -40405 && plain_pwd[0] == '\0') {
-			/* Factory-unset password on EasyMesh RE: initialize per TP-Link mapWifisonUpgradeStart */
-			snprintf(req_body, sizeof(req_body),
-				 "{\"method\":\"do\",\"set_password\":{\"password\":\"%s\"}}",
-				 TP_DEFAULT_ENC_PWD);
-			if (tp_http_post_json(ip, "/", req_body, resp, sizeof(resp), &http_status) >= 0) {
-				body = http_body_ptr(resp);
-				(void)json_get_str(body, "stok", stok, sizeof(stok));
+		if (has_code && sub_code == -40405 && plain_pwd[0] == '\0' && !dry_run) {
+			/* Factory-unset password: set a fresh random one (S-14),
+			 * never a known default. tp-check (dry_run) must not
+			 * mutate the node, so it reports instead (below). */
+			if (gen_random_password(generated_pwd, sizeof(generated_pwd))) {
+				tp_org_auth_pwd(generated_pwd, enc_pwd, sizeof(enc_pwd));
+				snprintf(req_body, sizeof(req_body),
+					 "{\"method\":\"do\",\"set_password\":{\"password\":\"%s\"}}",
+					 enc_pwd);
+				if (tp_http_post_json(ip, "/", req_body, resp, sizeof(resp), &http_status) >= 0) {
+					body = http_body_ptr(resp);
+					(void)json_get_str(body, "stok", stok, sizeof(stok));
+				}
+				if (stok[0] == '\0')
+					generated_pwd[0] = '\0';
+				else
+					snprintf(g_generated_pwd, sizeof(g_generated_pwd),
+						 "%s", generated_pwd);
 			}
 		}
 	}
@@ -441,6 +499,8 @@ static int run_tp_upgrade(const char *node_id, const char *ip, const char *fw_pa
 		char emsg[220];
 		if (plain_pwd[0] != '\0')
 			snprintf(emsg, sizeof(emsg), "TP-Link 节点管理密码认证失败（HTTP %d），请核对密码", http_status);
+		else if (dry_run)
+			snprintf(emsg, sizeof(emsg), "节点尚未设置管理密码：正式升级时将自动设置随机密码并在此提示（探针不修改节点）");
 		else
 			snprintf(emsg, sizeof(emsg), "节点已设置独立管理密码（HTTP %d），请在弹窗中填写管理密码后重试", http_status);
 		write_state(state_path, node_id, "tplink-easymesh", "error", false, false,
@@ -605,9 +665,14 @@ static int run_tp_upgrade(const char *node_id, const char *ip, const char *fw_pa
 		wait_time = 120;
 
 	if (has_err && err_code == 0) {
-		char okmsg[200];
-		snprintf(okmsg, sizeof(okmsg),
-			 "节点已校验通过并开始写入固件，预计约 %d 秒后重启上线，请勿断电", wait_time);
+		char okmsg[256];
+		if (generated_pwd[0] != '\0')
+			snprintf(okmsg, sizeof(okmsg),
+				 "节点已校验通过并开始写入固件，预计约 %d 秒后重启上线，请勿断电。节点新管理密码（随机生成，请立即保存）：%s",
+				 wait_time, generated_pwd);
+		else
+			snprintf(okmsg, sizeof(okmsg),
+				 "节点已校验通过并开始写入固件，预计约 %d 秒后重启上线，请勿断电", wait_time);
 		write_state(state_path, node_id, "tplink-easymesh", "flashing", false, true,
 			    100, total_bytes, total_bytes, wait_time, okmsg, "");
 		return 0;

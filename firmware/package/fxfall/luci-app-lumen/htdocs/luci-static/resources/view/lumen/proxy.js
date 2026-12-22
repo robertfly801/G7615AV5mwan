@@ -232,8 +232,9 @@ return view.extend({
 		o.modalonly = true;
 		o.depends('mode', 'redirect');
 
-		o = s.taboption('route', form.Flag, 'open_fw', _('自动放行防火墙'));
-		o.default = '1';
+		o = s.taboption('route', form.Flag, 'open_fw', _('自动放行防火墙'),
+			_('默认关闭：开启后该端口将对 WAN 放行，请确认暴露范围。'));
+		o.default = '0';
 		o.modalonly = true;
 
 		o = s.option(form.DummyValue, '_target_col', _('后端目标'));
@@ -309,8 +310,8 @@ return view.extend({
 		o.depends('mode', 'proxy');
 
 		o = s.taboption('advanced', form.Flag, 'tls_insecure', _('跳过后端 TLS 证书验证'),
-			_('后端使用自签 HTTPS 证书（如 PVE 8006、ESXi）时保持开启。'));
-		o.default = '1';
+			_('默认关闭并校验证书。仅当后端使用自签 HTTPS 证书（如 PVE 8006、ESXi）且无法导入 CA 时才开启。'));
+		o.default = '0';
 		o.modalonly = true;
 		o.depends('mode', 'proxy');
 

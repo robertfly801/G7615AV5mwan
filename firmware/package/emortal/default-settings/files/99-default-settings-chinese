@@ -18,22 +18,18 @@ if ! uci -q get system.@imm_init[0].system_chn > "/dev/null"; then
 	EOF
 fi
 
-if uci -q get system.@imm_init[0].opkg_mirror > "/dev/null"; then
-	uci -q batch <<-EOF
-		rename system.@imm_init[0].opkg_mirror="apk_mirror"
-		commit system
-	EOF
-fi
-
+# Audit S-17: do not rewrite the apk distfeeds to a third-party mirror.
+# The shipped (ImmortalWrt) source stays as built; note it is a generic
+# source, so do not mix-install kmod packages against this custom kernel.
+# Units already rewritten to the previous hardcoded mirror default are
+# restored once; a mirror the user chose themselves is left untouched.
 apk_mirror="$(uci -q get system.@imm_init[0].apk_mirror)"
-if [ -z "$apk_mirror" ]; then
-	apk_mirror="https://mirrors.vsean.net/openwrt"
-	uci -q batch <<-EOF
-		set system.@imm_init[0].apk_mirror="$apk_mirror"
-		commit system
-	EOF
+if [ "$apk_mirror" = "https://mirrors.vsean.net/openwrt" ] && \
+   [ -f "/etc/apk/repositories.d/distfeeds.list" ]; then
+	sed -i "s,$apk_mirror,https://downloads.immortalwrt.org,g" \
+		"/etc/apk/repositories.d/distfeeds.list"
+	uci -q delete system.@imm_init[0].apk_mirror
+	uci -q commit system
 fi
-
-sed -i.bak "s,https://downloads.immortalwrt.org,$apk_mirror,g" "/etc/apk/repositories.d/distfeeds.list"
 
 exit 0
