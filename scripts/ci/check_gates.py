@@ -50,13 +50,20 @@ if not workflows:
 
 for wf in workflows:
     text = wf.read_text()
-    for m in re.finditer(r"uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([^\s#]+)", text):
-        action, ref = m.groups()
+    uses_lines = [ln for ln in text.splitlines() if re.search(r"^\s*-?\s*uses:", ln)]
+    matched = 0
+    for m in re.finditer(r"uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#]+)", text):
+        matched += 1
+        action_path, ref = m.groups()
+        # Subpath actions (actions/cache/restore) pin to their repo entry.
+        action = "/".join(action_path.split("/")[:2])
         pinned = lock.get("github_actions", {}).get(action)
         if pinned is None:
             err(f"{wf.name}: action {action} not in lockfile")
         elif ref != pinned:
-            err(f"{wf.name}: {action}@{ref} != lockfile pin {pinned}")
+            err(f"{wf.name}: {action_path}@{ref} != lockfile pin {pinned}")
+    if matched != len(uses_lines):
+        err(f"{wf.name}: {len(uses_lines) - matched} uses: line(s) unparsed, refusing to skip pin check")
     if re.search(r"git clone[^\n]*--branch", text):
         err(f"{wf.name}: floating branch clone")
     if ";main" in text or "src-git" in text and re.search(r"src-git[^\n]*;[A-Za-z]", text):
