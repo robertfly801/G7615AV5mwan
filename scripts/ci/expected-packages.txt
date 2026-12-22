@@ -3,6 +3,7 @@
 # defconfig survival and manifest presence enforced by check_product.py.
 # A package whose manifest name legitimately differs needs an explicit
 # '# manifest-exempt: <name> <reason>' line here, reviewed in the diff.
+# manifest-exempt: luci-app-argon-config virtual package provided by luci-theme-argon (PKG_PROVIDES in pinned fxfall/luci themes/luci-theme-argon/Makefile, LUCI_BASENAME=argon-config); manifest lists the provider luci-theme-argon, which is itself expected and manifest-checked
 luci-theme-argon
 luci-app-argon-config
 luci-i18n-argon-config-zh-cn
