@@ -1518,13 +1518,14 @@ let clash_api_obj = {
 	external_controller: '0.0.0.0:' + ctrl_port,
 	external_ui: runtime_dir + '/ui',
 	default_mode: cfg_mode,
-	access_control_allow_origin: [ '*' ],
-	access_control_allow_private_network: true
+	access_control_allow_origin: [],
+	access_control_allow_private_network: false
 };
 if (ui_url != '')
 	clash_api_obj.external_ui_download_url = ui_url;
-if (ctrl_secret != '')
-	clash_api_obj.secret = ctrl_secret;
+// Audit S-04: prism-ctl ensure_ctrl_secret guarantees non-empty;
+// assign unconditionally so an empty secret is visible, not silent.
+clash_api_obj.secret = ctrl_secret;
 exp_obj.clash_api = clash_api_obj;
 
 // 7. Assemble Complete sing-box v1.14 Config

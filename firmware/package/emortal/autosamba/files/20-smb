@@ -37,8 +37,8 @@ smb_handle() {
 
 chk_en() {
 	local autoshare
-	config_get_bool autoshare "$1" autoshare 1
-	[ "$autoshare" -eq 0 ] && AUTOSHARE_ENABLED=0
+	config_get_bool autoshare "$1" autoshare 0
+	[ "$autoshare" -eq 1 ] && AUTOSHARE_ENABLED=1
 }
 
 autosamba_main() {
@@ -47,7 +47,7 @@ autosamba_main() {
 	[ -f /etc/config/samba4 ] || return 0
 	[ -n "$DEVPATH" ] || return 0
 
-	AUTOSHARE_ENABLED=1
+	AUTOSHARE_ENABLED=0
 	config_load samba4
 	config_foreach chk_en samba
 	config_foreach chk_en samba4
@@ -78,7 +78,7 @@ autosamba_main() {
 				fi
 				[ -b "$path" ] && grep -qs "^$path " /proc/mounts || exit 0
 
-				AUTOSHARE_ENABLED=1
+				AUTOSHARE_ENABLED=0
 				config_load samba4
 				config_foreach chk_en samba
 				config_foreach chk_en samba4
@@ -104,10 +104,10 @@ autosamba_main() {
 					uci -q set "samba4.$sec.auto=1"
 					uci -q set "samba4.$sec.name=$name"
 					uci -q set "samba4.$sec.path=$target"
-					uci -q set "samba4.$sec.read_only=no"
-					uci -q set "samba4.$sec.guest_ok=yes"
-					uci -q set "samba4.$sec.create_mask=0666"
-					uci -q set "samba4.$sec.dir_mask=0777"
+					uci -q set "samba4.$sec.read_only=yes"
+					uci -q set "samba4.$sec.guest_ok=no"
+					uci -q set "samba4.$sec.create_mask=0644"
+					uci -q set "samba4.$sec.dir_mask=0755"
 					uci -q set "samba4.$sec.device=$device"
 					uci -q set "samba4.$sec.inherit_owner=yes"
 					changed=1

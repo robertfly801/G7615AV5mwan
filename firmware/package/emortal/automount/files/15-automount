@@ -15,9 +15,9 @@ if [ "$basename" != "block" ] && [ -z "${device##sd*}" ]; then
 			skip=`block info | grep -vE '(f2fs|kernel|squashfs|ubifs)' | sed 's/\(.*\): .*/\1/' | grep -q $device ; echo $?`
 			[ "$skip" -eq 1 ] || exit 0
 			mkdir -p /mnt/$mntpnt
-			chmod 777 /mnt/$mntpnt
+			chmod 755 /mnt/$mntpnt
 			# Try to be gentle on solid state devices
-			mount -o rw,noatime,discard /dev/$device /mnt/$mntpnt
+			mount -o rw,noatime,discard,noexec,nosuid,nodev /dev/$device /mnt/$mntpnt
 			;;
 		remove)
 			# Once the device is removed, the /dev entry disappear. We need mountpoint

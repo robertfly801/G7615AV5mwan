@@ -948,6 +948,7 @@ load_uci_cfg() {
 	config_get CFG_LOCAL_DNS_HIJACK config local_dns_hijack "0"
 	config_get CFG_CTRL_PORT config ctrl_port "9090"
 	config_get CFG_CTRL_SECRET config ctrl_secret ""
+	config_get CFG_CTRL_LISTEN config ctrl_listen "0.0.0.0"
 	config_get CFG_ROUTING_MARK config routing_mark "1639"
 	config_get CFG_MIHOMO_PROFILE config active_profile "/etc/prism/profiles/default.yaml"
 	config_get CFG_SINGBOX_PROFILE config active_profile_singbox "/etc/prism/profiles/default.json"
@@ -1788,24 +1789,27 @@ tcp-concurrent: true
 routing-mark: ${CFG_ROUTING_MARK}
 geodata-mode: ${EFF_GEODATA_MODE}
 geodata-loader: memconservative
-external-controller: 0.0.0.0:${CFG_CTRL_PORT}
+external-controller: ${CFG_CTRL_LISTEN}:${CFG_CTRL_PORT}
 external-ui: ui
 external-ui-url: "$(escape_yaml_dq "$ui_url")"
 external-controller-cors:
-  allow-origins:
-    - "*"
-  allow-private-network: true
+  allow-origins: []
+  allow-private-network: false
 geox-url:
   geoip: "$(escape_yaml_dq "$EFF_GEOIP_DAT_URL")"
   geosite: "$(escape_yaml_dq "$EFF_GEOSITE_URL")"
   mmdb: "$(escape_yaml_dq "$EFF_GEOIP_URL")"
   asn: "$(escape_yaml_dq "$EFF_GEOASN_URL")"
 EOF
-	if [ -n "$CFG_CTRL_SECRET" ]; then
+	if [ -z "$CFG_CTRL_SECRET" ]; then
+		log_msg "refusing to generate config without control secret"
+		return 1
+	fi
+	{
 		local esc_secret
 		esc_secret="$(escape_yaml_dq "$CFG_CTRL_SECRET")"
 		printf 'secret: "%s"\n' "$esc_secret" >> "$out"
-	fi
+	}
 
 	cat >> "$out" <<EOF
 profile:
@@ -2378,13 +2382,32 @@ write_runtime_singbox_json_to() {
 	return 0
 }
 
+
+# Audit S-04: control API must never run without a secret. Generate and
+# persist one on first enabled start; failure refuses to start (fail
+# closed) rather than exposing an unauthenticated Clash API.
+ensure_ctrl_secret() {
+	[ -n "$CFG_CTRL_SECRET" ] && return 0
+	local gen
+	gen="$(head -c 24 /dev/urandom | hexdump -ve '1/1 "%02x"')"
+	[ -n "$gen" ] || return 1
+	uci -q set prism.config.ctrl_secret="$gen" || return 1
+	uci -q commit prism || return 1
+	chmod 0600 /etc/config/prism 2>/dev/null
+	CFG_CTRL_SECRET="$gen"
+	log_msg "generated Prism control API secret (stored in UCI, 0600)"
+	return 0
+}
+
 generate_runtime_yaml() {
 	load_uci_cfg
+	ensure_ctrl_secret || return 1
 	write_runtime_yaml_to "$CFG_MIHOMO_PROFILE" "$RUNTIME_DIR/config.yaml"
 }
 
 generate_runtime_config() {
 	load_uci_cfg
+	ensure_ctrl_secret || return 1
 	if [ "$CFG_CORE_TYPE" = "singbox" ]; then
 		write_runtime_singbox_json_to "$CFG_PROFILE" "$RUNTIME_DIR/config.json" "$RUNTIME_DIR/$CFG_CACHE_NAME" 1
 	else
