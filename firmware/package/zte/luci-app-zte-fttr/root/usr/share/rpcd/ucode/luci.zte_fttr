@@ -789,7 +789,10 @@ const methods = {
 			uci.set('zte_fttr', 'global', 'iptv_vlan', '' + (+(p.iptv_vlan ?? 0)));
 			uci.commit('zte_fttr');
 
-			/* Synchronize fttr0 membership in br-lan on both enable AND disable of auto_bridge (fixes R19-BUG-03) */
+			/* Synchronize fttr0 membership in br-lan with the single
+			 * predicate enabled && auto_bridge (audit F3-01/N-07; same
+			 * predicate as /lib/functions/zte_fttr_bridge.sh): turning
+			 * FTTR itself off must also take fttr0 out of br-lan. */
 			if (uci.load('network')) {
 				let net_changed = false;
 				uci.foreach('network', 'device', (s) => {
@@ -797,11 +800,11 @@ const methods = {
 						return;
 					const ports = (type(s.ports) == 'array') ? [ ...s.ports ] : [];
 					const has_fttr = ('fttr0' in ports);
-					if (p.auto_bridge && !has_fttr) {
+					if (p.enabled && p.auto_bridge && !has_fttr) {
 						push(ports, 'fttr0');
 						uci.set('network', s['.name'], 'ports', ports);
 						net_changed = true;
-					} else if (!p.auto_bridge && has_fttr) {
+					} else if (!(p.enabled && p.auto_bridge) && has_fttr) {
 						const filtered = [];
 						for (let pt in ports)
 							if (pt != 'fttr0') push(filtered, pt);

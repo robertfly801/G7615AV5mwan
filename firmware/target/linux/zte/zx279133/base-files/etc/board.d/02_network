@@ -114,7 +114,10 @@ discover_direct_ports() {
 		nppt_name=""
 	fi
 	if [ -e "$NPPT_DT/zte,companion-fttr" ]; then
-		ports="$(add_unique_port "$ports" "fttr0")"
+		# fttr0 is NOT a default LAN port (audit F3-01/N-07): bridge
+		# membership is derived from zte_fttr enabled && auto_bridge
+		# by /lib/functions/zte_fttr_bridge.sh, so a unit with FTTR
+		# off never bridges the downstream mini-OLT into br-lan.
 		nppt_name=""
 	fi
 

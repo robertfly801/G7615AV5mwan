@@ -46,13 +46,14 @@ endef
 
 define Package/zte-fttrd/install
 	$(INSTALL_DIR) $(1)/usr/sbin $(1)/usr/libexec $(1)/etc/config $(1)/etc/init.d $(1)/etc/uci-defaults \
-		$(1)/etc/hotplug.d/iface
+		$(1)/etc/hotplug.d/iface $(1)/lib/functions
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/zte-fttrd $(1)/usr/sbin/zte-fttrd
 	$(INSTALL_BIN) ./files/zte-fttr-mgmt $(1)/usr/libexec/zte-fttr-mgmt
 	$(INSTALL_DATA) ./files/60-zte-fttr-mgmt $(1)/etc/hotplug.d/iface/60-zte-fttr-mgmt
 	$(INSTALL_CONF) ./files/zte_fttr.config $(1)/etc/config/zte_fttr
 	$(INSTALL_BIN) ./files/zte-fttrd.init $(1)/etc/init.d/zte-fttrd
 	$(INSTALL_BIN) ./files/96_zte-fttr-bridge $(1)/etc/uci-defaults/96_zte-fttr-bridge
+	$(INSTALL_DATA) ./files/zte-fttr-bridge.sh $(1)/lib/functions/zte_fttr_bridge.sh
 	$(INSTALL_BIN) ./files/97_zte-fttr-dba $(1)/etc/uci-defaults/97_zte-fttr-dba
 	$(INSTALL_BIN) ./files/98_zte-fttr-mgmt $(1)/etc/uci-defaults/98_zte-fttr-mgmt
 endef

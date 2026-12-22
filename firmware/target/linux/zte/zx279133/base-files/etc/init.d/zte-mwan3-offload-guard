@@ -1,0 +1,109 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Audit N-04: mwan3 policy routing (fwmark) is silently bypassed by
+# flow offloading: flows in the flowtable / hardware offload keep the
+# old WAN after a failover and ignore per-target rules; fullcone NAT
+# across two WANs can return via the wrong uplink. The firmware
+# defaults (firewall.config + 98-sr1010-defaults) turn offloading on
+# for single-WAN performance, and mwan3 is injected afterwards, so the
+# mutual exclusion must live in one guard that also covers the user
+# enabling mwan3 long after first boot -- uci-defaults alone cannot.
+#
+# Single-source predicate: mwan3 is ACTIVE iff the mwan3 package is
+# installed and at least one mwan3 interface section is enabled
+# (enabled != 0; the untouched default "wan" entry is switched off by
+# 99-zx279133-mwan3, so a fresh install is inactive).
+#
+# While active, firewall defaults flow_offloading, flow_offloading_hw
+# and fullcone are forced to 0. The values the guard replaced are
+# remembered once (system.@system[0].zte_mwan3_offload_saved) and
+# restored when mwan3 becomes inactive, so disabling mwan3 returns the
+# user's previous offload settings instead of leaving them off.
+# Re-enabling offload by hand while mwan3 is active is reverted on the
+# next firewall/mwan3 config change and logged: that is the prompt.
+# Idempotent: no value change -> no commit, no firewall reload (this
+# also terminates the config-trigger loop the guard's own commit
+# would otherwise cause).
+#
+# Not covered: the NPU fnoffload kernel fast path has no UCI switch
+# and its interaction with fwmark is unproven (audit U-5/F3-10). This
+# guard deliberately does not rmmod it (zte-wan-ports/NPU depend on
+# it); failover with fnoffload loaded must be verified on device.
+
+START=95
+USE_PROCD=1
+
+mwan3_active() {
+	[ -f /etc/config/mwan3 ] || return 1
+	# Stale config without the package must not pin offload off.
+	[ -x /etc/init.d/mwan3 ] || [ -x /usr/sbin/mwan3 ] || return 1
+	local s
+	for s in $(uci -q show mwan3 2>/dev/null | \
+		sed -n 's/^mwan3\.\([^.=]*\)=interface$/\1/p'); do
+		[ "$(uci -q get "mwan3.$s.enabled")" = "0" ] || return 0
+	done
+	return 1
+}
+
+guard_run() {
+	[ -f /etc/config/firewall ] || return 0
+	local flow hw full saved changed=0
+	flow="$(uci -q get firewall.@defaults[0].flow_offloading)"
+	hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
+	full="$(uci -q get firewall.@defaults[0].fullcone)"
+	saved="$(uci -q get system.@system[0].zte_mwan3_offload_saved)"
+
+	if mwan3_active; then
+		if [ "$flow" = "1" ] || [ "$hw" = "1" ] || [ "$full" = "1" ]; then
+			# Remember the pre-guard values only the first time;
+			# a manual re-enable while active must not overwrite
+			# what will be restored later.
+			if [ -z "$saved" ]; then
+				uci -q set "system.@system[0].zte_mwan3_offload_saved=${flow:-0},${hw:-0},${full:-0}"
+			fi
+			uci -q set firewall.@defaults[0].flow_offloading='0'
+			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+			uci -q set firewall.@defaults[0].fullcone='0'
+			changed=1
+			logger -t zte-mwan3-offload-guard -p daemon.warn \
+				"mwan3 active: flow_offloading/flow_offloading_hw/fullcone forced off (was ${flow:-0}/${hw:-0}/${full:-0}); offload bypasses mwan3 fwmark policy routing"
+		fi
+	else
+		if [ -n "$saved" ]; then
+			local s_flow s_hw s_full
+			s_flow="${saved%%,*}"
+			s_full="${saved##*,}"
+			s_hw="${saved#*,}"; s_hw="${s_hw%%,*}"
+			[ "$flow" != "$s_flow" ] && changed=1
+			[ "$hw" != "$s_hw" ] && changed=1
+			[ "$full" != "$s_full" ] && changed=1
+			uci -q set "firewall.@defaults[0].flow_offloading=$s_flow"
+			uci -q set "firewall.@defaults[0].flow_offloading_hw=$s_hw"
+			uci -q set "firewall.@defaults[0].fullcone=$s_full"
+			uci -q delete system.@system[0].zte_mwan3_offload_saved
+			logger -t zte-mwan3-offload-guard \
+				"mwan3 inactive: restored flow_offloading/flow_offloading_hw/fullcone=$s_flow/$s_hw/$s_full"
+		fi
+	fi
+
+	if [ "$changed" = "1" ]; then
+		uci -q commit firewall
+		uci -q commit system
+		if [ -x /etc/init.d/firewall ]; then
+			( /etc/init.d/firewall reload ) </dev/null >/dev/null 2>&1 &
+		fi
+	fi
+	return 0
+}
+
+start_service() {
+	guard_run
+}
+
+reload_service() {
+	guard_run
+}
+
+service_triggers() {
+	procd_add_reload_trigger mwan3 firewall
+}

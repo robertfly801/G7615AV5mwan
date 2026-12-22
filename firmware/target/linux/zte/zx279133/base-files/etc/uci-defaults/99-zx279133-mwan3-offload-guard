@@ -1,0 +1,6 @@
+#!/bin/sh
+# Audit N-04: enable the mwan3/offload mutual-exclusion guard (same
+# enable pattern as 99-zx279133-lan-guard). The guard itself is
+# idempotent and inert while mwan3 is absent or fully disabled.
+/etc/init.d/zte-mwan3-offload-guard enable
+exit 0

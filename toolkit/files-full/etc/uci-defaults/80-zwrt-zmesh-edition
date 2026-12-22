@@ -1,10 +1,14 @@
 #!/bin/sh
 # Mesh edition of this firmware for zmesh (91-zmesh-edition applies it once):
 #   full = zmesh controller on, lite = zero-touch agent (zmeshd off,
-#   zmesh-agent resident). Must sort before 91-zmesh-edition.
+#   zmesh-agent resident), off = neither (audit F3-01/N-07: Mesh must not
+#   run by default on a unit used as an ordinary router; enable it
+#   deliberately in LuCI). Must sort before 91-zmesh-edition.
+# NOTE: 91-zmesh-edition is not in this repository; it must honour
+# edition='off' as a no-op (verify on device before release).
 [ -f /etc/config/zmesh ] || exit 0
 [ -n "$(uci -q get zmesh.global.edition)" ] && exit 0
 uci -q get zmesh.global >/dev/null || uci -q set zmesh.global=zmesh
-uci -q set zmesh.global.edition='full'
+uci -q set zmesh.global.edition='off'
 uci -q commit zmesh
 exit 0

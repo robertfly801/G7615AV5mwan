@@ -55,6 +55,21 @@ fttr_set_kdat_enable() {
 	[ -w "$p" ] && printf '%s\n' "$want" > "$p" 2>/dev/null || true
 }
 
+# Audit F3-01/N-07: fttr0 bridge membership follows the single predicate
+# in /lib/functions/zte_fttr_bridge.sh (enabled && auto_bridge), both
+# ways. uci-defaults covers boot/sysupgrade; this covers runtime toggles
+# that arrive as start/reload without a reboot. Reload the network only
+# when membership actually changed.
+fttr_bridge_sync() {
+	[ -r /lib/functions/zte_fttr_bridge.sh ] || return 0
+	. /lib/functions/zte_fttr_bridge.sh
+	zte_fttr_bridge_sync
+	if [ "$ZTE_FTTR_BRIDGE_CHANGED" = "1" ]; then
+		( ubus call network reload ) </dev/null >/dev/null 2>&1 &
+	fi
+	return 0
+}
+
 # Management VLAN interface, DHCP, firewall and bridge isolation; also takes
 # them away when FTTR or the management VLAN is off. Never fails the caller.
 fttr_mgmt_sync() {
@@ -86,6 +101,7 @@ start_service() {
 
 	[ -d /proc/device-tree ] || return 0
 	fttr_hw_present || return 0
+	fttr_bridge_sync
 	fttr_mgmt_sync
 
 	enabled="$(uci -q get zte_fttr.global.enabled || echo 0)"
@@ -139,6 +155,7 @@ reload_service() {
 	local enabled
 
 	fttr_hw_present || return 0
+	fttr_bridge_sync
 	fttr_mgmt_sync
 	enabled="$(uci -q get zte_fttr.global.enabled || echo 0)"
 	if [ "$enabled" != "1" ]; then
