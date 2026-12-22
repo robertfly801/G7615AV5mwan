@@ -1,0 +1,266 @@
+#!/bin/sh
+# First-setup wizard (audit S-01/S-02). Served by uhttpd.init as the
+# ONLY web content while the root password field in /etc/shadow is
+# empty (single source of truth; same test as dropbear.init and
+# 60-zte-firstboot-secure). LuCI/ubus are not registered in that
+# state, so there is no empty-password management login to reach.
+#
+# This endpoint is necessarily unauthenticated: it is how the owner
+# claims a freshly flashed / factory-reset device over wired LAN
+# (WiFi is disabled with a random key by 60-zte-firstboot-secure,
+# SSH root password auth is disabled by dropbear.init, HTTPS
+# redirect is on via 95_zte-uhttpd-ucode when the ssl lib exists).
+# It self-disables the moment a root password exists: every request
+# re-checks /etc/shadow, and POST re-checks under a lock. Recovery
+# if anything here fails: serial console `passwd`, preinit failsafe,
+# or long-press Reset factory reset -- none of those pass through
+# this script, so the wizard cannot lock the owner out permanently.
+
+SHADOW=/etc/shadow
+LOCK=/tmp/zte-setup.lock
+RESTART_MARK=/tmp/zte-setup.restart
+
+setup_pending() { grep -q '^root::' "$SHADOW" 2>/dev/null; }
+
+html_escape() {
+	printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+page() {
+	# $1=status $2=title $3=body-html [$4=refresh-seconds]
+	printf 'Status: %s\r\n' "$1"
+	printf 'Content-Type: text/html; charset=utf-8\r\n'
+	printf 'Cache-Control: no-store\r\n'
+	printf 'X-Frame-Options: DENY\r\n'
+	printf 'X-Content-Type-Options: nosniff\r\n'
+	printf 'Referrer-Policy: no-referrer\r\n'
+	printf "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'\r\n"
+	[ -n "$4" ] && printf 'Refresh: %s; url=/\r\n' "$4"
+	printf '\r\n'
+	cat <<EOF
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$2</title><style>
+body{font-family:system-ui,sans-serif;margin:2rem auto;max-width:34rem;padding:0 1rem;line-height:1.6}
+label{display:block;margin:.9rem 0 .2rem}input[type=password]{width:100%;padding:.5rem;box-sizing:border-box}
+button{margin-top:1.2rem;padding:.6rem 1.6rem;font-size:1rem}.err{color:#b00020}.note{color:#555;font-size:.92rem}
+fieldset{margin-top:1.2rem}</style></head><body>$3</body></html>
+EOF
+}
+
+# Restart uhttpd (to register LuCI) and dropbear (to re-enable root
+# password auth per its own gate) after setup completes. Guarded so
+# refreshes of the completion page do not restart in a loop; a stale
+# mark (>60s, e.g. restart failed) allows one retry per refresh.
+schedule_restart() {
+	local now last=0
+	now=$(date +%s 2>/dev/null || echo 0)
+	[ -f "$RESTART_MARK" ] && last=$(cat "$RESTART_MARK" 2>/dev/null)
+	case "$last" in ''|*[!0-9]*) last=0 ;; esac
+	[ $((now - last)) -lt 60 ] && [ "$last" -ne 0 ] && return 0
+	echo "$now" > "$RESTART_MARK" 2>/dev/null
+	setsid sh -c 'sleep 2; /sbin/wifi reload >/dev/null 2>&1; /etc/init.d/uhttpd restart >/dev/null 2>&1; /etc/init.d/dropbear restart >/dev/null 2>&1' </dev/null >/dev/null 2>&1 &
+}
+
+complete_page() {
+	schedule_restart
+	page "200 OK" "设置完成" "<h1>设置完成</h1>
+<p>root 密码已设置，管理界面正在开放，几秒后自动跳转到 LuCI 登录页（用户名 <b>root</b>，使用刚设置的密码）。</p>
+<p class=note>若长时间不跳转，请刷新本页；仍不行请重启设备——已设置的密码不会丢失，重启后直接进入 LuCI。</p>" 6
+}
+
+form_page() {
+	# $1=error message (may be empty)
+	local err="" wifi_note=""
+	[ -n "$1" ] && err="<p class=err>$(html_escape "$1")</p>"
+	if [ -z "$(wifi_ifaces)" ]; then
+		wifi_note="<p class=note>未检测到无线接口，本次只设置 root 密码。</p>"
+	else
+		wifi_note="<fieldset><legend>WiFi</legend>
+<label><input type=radio name=wifi_action value=enable checked> 启用 WiFi 并使用下面的密钥（WPA2/WPA3 混合加密）</label>
+<label for=wifi_key>WiFi 密钥（8–63 位可打印 ASCII，不要与 root 密码相同）</label>
+<input type=password id=wifi_key name=wifi_key autocomplete=new-password maxlength=63>
+<label><input type=radio name=wifi_action value=disable> 保持 WiFi 关闭（之后可在 LuCI 里启用）</label>
+</fieldset>"
+	fi
+	page "200 OK" "首次设置" "<h1>首次设置</h1>
+<p>为防止未授权接管，设置 root 密码之前管理界面（LuCI/SSH）不开放，WiFi 也处于关闭状态。请通过<b>有线</b>连接完成本页设置。</p>
+$err
+<form method=post action=/cgi-bin/setup>
+<label for=root_password>root 密码（10–64 位可打印 ASCII）</label>
+<input type=password id=root_password name=root_password autocomplete=new-password maxlength=64 required>
+<label for=root_password2>再次输入 root 密码</label>
+<input type=password id=root_password2 name=root_password2 autocomplete=new-password maxlength=64 required>
+$wifi_note
+<button type=submit>保存并开放管理界面</button>
+</form>
+<p class=note>浏览器提示证书不受信任是自签证书的正常现象。忘记密码时可用串口控制台、failsafe 或长按 Reset 恢复出厂后重新设置。</p>"
+}
+
+wifi_ifaces() {
+	uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface/\1/p'
+}
+
+# URL-decode $1 (application/x-www-form-urlencoded). Caller caps the
+# body size; values are validated as printable ASCII afterwards, so
+# no decoded byte can smuggle a newline into passwd/uci.
+urldecode() {
+	local s="$1" out="" hex
+	s=$(printf '%s' "$s" | tr '+' ' ')
+	while [ -n "$s" ]; do
+		case "$s" in
+		%[0-9A-Fa-f][0-9A-Fa-f]*)
+			hex=$(printf '%s' "$s" | cut -c2-3)
+			# Reject control bytes outright: a decoded newline
+			# would be silently stripped by command substitution,
+			# setting a different password than the one typed.
+			case "$hex" in
+			0[0-9A-Fa-f]|1[0-9A-Fa-f]|7[Ff]) return 1 ;;
+			esac
+			out="$out$(printf "\\$(printf '%03o' "0x$hex")")"
+			s=$(printf '%s' "$s" | cut -c4-)
+			;;
+		*)
+			out="$out$(printf '%s' "$s" | cut -c1)"
+			s=$(printf '%s' "$s" | cut -c2-)
+			;;
+		esac
+	done
+	printf '%s' "$out"
+}
+
+printable_ascii() {
+	# non-empty, every byte in 0x20..0x7e
+	[ -n "$1" ] || return 1
+	printf '%s' "$1" | LC_ALL=C grep -q '[^ -~]' && return 1
+	return 0
+}
+
+case "$REQUEST_METHOD" in
+GET|HEAD)
+	if setup_pending; then
+		form_page ""
+	else
+		complete_page
+	fi
+	exit 0
+	;;
+POST)
+	;;
+*)
+	page "405 Method Not Allowed" "Method Not Allowed" "<h1>405</h1>"
+	exit 0
+	;;
+esac
+
+# ---- POST: claim the device, exactly once ----
+if ! setup_pending; then
+	complete_page
+	exit 0
+fi
+case "$CONTENT_TYPE" in
+application/x-www-form-urlencoded*) ;;
+*)
+	page "415 Unsupported Media Type" "Unsupported Media Type" "<h1>415</h1>"
+	exit 0
+	;;
+esac
+case "$CONTENT_LENGTH" in
+''|*[!0-9]*)
+	page "411 Length Required" "Length Required" "<h1>411</h1>"
+	exit 0
+	;;
+esac
+if [ "$CONTENT_LENGTH" -lt 1 ] || [ "$CONTENT_LENGTH" -gt 2048 ]; then
+	page "413 Payload Too Large" "Payload Too Large" "<h1>413</h1>"
+	exit 0
+fi
+
+# Serialize claim attempts; re-check pending under the lock so two
+# racing POSTs cannot both set credentials (second one sees the
+# password already set and gets the completion page).
+if ! mkdir "$LOCK" 2>/dev/null; then
+	page "409 Conflict" "设置进行中" "<h1>设置进行中</h1><p>另一个设置请求正在处理，请稍后刷新。</p>" 3
+	exit 0
+fi
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+if ! setup_pending; then
+	complete_page
+	exit 0
+fi
+
+fail() { form_page "$1"; exit 0; }
+
+body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+root_password="" root_password2="" wifi_key="" wifi_action=""
+oldIFS="$IFS"; IFS='&'
+set -f
+for pair in $body; do
+	case "$pair" in
+	root_password=*)  root_password=$(urldecode "${pair#root_password=}") || fail "输入包含非法字符。" ;;
+	root_password2=*) root_password2=$(urldecode "${pair#root_password2=}") || fail "输入包含非法字符。" ;;
+	wifi_key=*)       wifi_key=$(urldecode "${pair#wifi_key=}") || fail "输入包含非法字符。" ;;
+	wifi_action=*)    wifi_action=$(urldecode "${pair#wifi_action=}") || fail "输入包含非法字符。" ;;
+	esac
+done
+set +f
+IFS="$oldIFS"
+unset body
+
+printable_ascii "$root_password" || fail "root 密码只能包含可打印 ASCII 字符。"
+[ "${#root_password}" -ge 10 ] && [ "${#root_password}" -le 64 ] || fail "root 密码长度须为 10–64 位。"
+[ "$root_password" = "$root_password2" ] || fail "两次输入的 root 密码不一致。"
+
+ifaces=$(wifi_ifaces)
+if [ -n "$ifaces" ]; then
+	case "$wifi_action" in
+	enable)
+		printable_ascii "$wifi_key" || fail "WiFi 密钥只能包含可打印 ASCII 字符。"
+		[ "${#wifi_key}" -ge 8 ] && [ "${#wifi_key}" -le 63 ] || fail "WiFi 密钥长度须为 8–63 位。"
+		[ "$wifi_key" != "$root_password" ] || fail "WiFi 密钥不要与 root 密码相同。"
+		;;
+	disable) ;;
+	*) fail "请选择启用 WiFi 并设置密钥，或保持 WiFi 关闭。" ;;
+	esac
+fi
+
+# Root password first: if anything below fails, the owner can finish
+# in LuCI; the reverse order could enable WiFi while setup is still
+# claimable. Verify against the single source of truth afterwards.
+# (echo; sleep 1; echo) form mirrors 50-root-passwd: busybox passwd
+# can swallow a second line that arrives too early on a pipe.
+if ! (printf '%s\n' "$root_password"; sleep 1; printf '%s\n' "$root_password") | passwd root >/dev/null 2>&1; then
+	logger -t zte-setup -p daemon.warn "first-setup: passwd failed, still pending"
+	fail "root 密码设置失败（可能过于简单），请换一个更复杂的密码重试。"
+fi
+unset root_password root_password2
+if setup_pending; then
+	logger -t zte-setup -p daemon.err "first-setup: passwd reported success but root password still empty"
+	fail "root 密码设置未生效，请重试；反复失败请用串口控制台执行 passwd。"
+fi
+
+wifi_state="none"
+if [ -n "$ifaces" ]; then
+	for sec in $ifaces; do
+		if [ "$wifi_action" = "enable" ]; then
+			uci -q set "wireless.$sec.encryption=sae-mixed"
+			uci -q set "wireless.$sec.key=$wifi_key"
+			uci -q set "wireless.$sec.disabled=0"
+			dev=$(uci -q get "wireless.$sec.device")
+			[ -n "$dev" ] && uci -q set "wireless.$dev.disabled=0"
+		else
+			uci -q set "wireless.$sec.disabled=1"
+		fi
+	done
+	unset wifi_key
+	if uci -q commit wireless; then
+		[ -f /etc/config/wireless ] && chmod 0600 /etc/config/wireless
+		wifi_state="$wifi_action"
+	else
+		logger -t zte-setup -p daemon.err "first-setup: wireless commit failed; root password is set, fix WiFi in LuCI"
+	fi
+fi
+
+logger -t zte-setup -p daemon.notice "first-setup completed (wifi=$wifi_state); opening management interface"
+complete_page
+exit 0

@@ -117,13 +117,36 @@ start_instance()
 	config_get_bool enabled "$cfg" 'enabled' 1
 	[ $enabled -gt 0 ] || return
 
+	# Audit S-01/S-02 first-setup gate. Single source of truth, shared
+	# with dropbear.init and 60-zte-firstboot-secure: an empty root
+	# password field in /etc/shadow means setup is pending. While
+	# pending, every uhttpd instance serves only the setup wizard
+	# (no LuCI lua/ucode handler, no ubus RPC, no aliases/httpauth),
+	# so the empty-password LuCI login is unreachable. If the wizard
+	# is missing, fail closed: do not start uhttpd at all (serial
+	# console, failsafe and Reset factory-reset remain available).
+	# Once a root password is set this block is inert, including on
+	# keep-config sysupgrade; clearing the password and restarting
+	# uhttpd (or rebooting) re-engages the gate.
+	local setup_pending=0
+	if grep -q '^root::' /etc/shadow 2>/dev/null; then
+		setup_pending=1
+		if [ ! -x /usr/share/zte-setup/www/cgi-bin/setup ]; then
+			logger -t uhttpd -p daemon.crit "root password not set and setup wizard missing: refusing to serve LuCI"
+			return
+		fi
+		logger -t uhttpd -p daemon.warn "root password not set: serving first-setup wizard only"
+	fi
+
 	procd_open_instance
 	procd_set_param respawn
 	procd_set_param stderr 1
 	procd_set_param command "$UHTTPD_BIN" -f
 
 	config_get config "$cfg" config
-	if [ -z "$config" ]; then
+	if [ "$setup_pending" = "1" ]; then
+		: # wizard only: no httpauth config in setup mode
+	elif [ -z "$config" ]; then
 		mkdir -p /var/etc/uhttpd
 		httpdconf="/var/etc/uhttpd/httpd.${cfg}.conf"
 		rm -f ${httpdconf}
@@ -134,11 +157,16 @@ start_instance()
 		fi
 	fi
 
-	append_arg "$cfg" home "-h"
+	if [ "$setup_pending" = "1" ]; then
+		procd_append_param command -h /usr/share/zte-setup/www
+		procd_append_param command -x /cgi-bin
+	else
+		append_arg "$cfg" home "-h"
+		append_arg "$cfg" config "-c"
+		append_arg "$cfg" cgi_prefix "-x"
+	fi
 	append_arg "$cfg" realm "-r" "${realm:-OpenWrt}"
-	append_arg "$cfg" config "-c"
-	append_arg "$cfg" cgi_prefix "-x"
-	[ -f /usr/lib/uhttpd_lua.so ] && {
+	[ "$setup_pending" = "0" ] && [ -f /usr/lib/uhttpd_lua.so ] && {
 		local len
 		config_get len "$cfg" lua_prefix_LENGTH
 
@@ -150,47 +178,57 @@ start_instance()
 			append_lua_prefix "$prefix=$handler"
 		fi
 	}
-	[ -f /usr/lib/uhttpd_ubus.so ] && {
+	[ "$setup_pending" = "0" ] && [ -f /usr/lib/uhttpd_ubus.so ] && {
 		append_arg "$cfg" ubus_prefix "-u"
 		append_arg "$cfg" ubus_socket "-U"
 		append_bool "$cfg" ubus_cors "-X" 0
 	}
-	[ -f /usr/lib/uhttpd_ucode.so ] && {
+	[ "$setup_pending" = "0" ] && [ -f /usr/lib/uhttpd_ucode.so ] && {
 		config_list_foreach "$cfg" ucode_prefix append_ucode_prefix
 	}
 	append_arg "$cfg" script_timeout "-t"
 	append_arg "$cfg" network_timeout "-T"
 	append_arg "$cfg" http_keepalive "-k"
 	append_arg "$cfg" tcp_keepalive "-A"
-	append_arg "$cfg" error_page "-E"
+	[ "$setup_pending" = "0" ] && append_arg "$cfg" error_page "-E"
 	append_arg "$cfg" max_requests "-n" 3
 	append_arg "$cfg" max_requests_per_source "-W"
 	append_arg "$cfg" max_connections "-N"
 
-	append_bool "$cfg" no_ubusauth "-a" 0
-	append_bool "$cfg" no_symlinks "-S" 0
-	append_bool "$cfg" no_dirlists "-D" 0
-	append_bool "$cfg" rfc1918_filter "-R" 0
+	if [ "$setup_pending" = "1" ]; then
+		# wizard docroot: no symlinks out, no directory listing,
+		# keep the DNS-rebinding filter regardless of config.
+		procd_append_param command -S -D -R
+	else
+		append_bool "$cfg" no_ubusauth "-a" 0
+		append_bool "$cfg" no_symlinks "-S" 0
+		append_bool "$cfg" no_dirlists "-D" 0
+		append_bool "$cfg" rfc1918_filter "-R" 0
+	fi
 
-	config_get alias_list "$cfg" alias
-	for alias in $alias_list; do
-		 procd_append_param command -y "$alias"
-	done
+	if [ "$setup_pending" = "0" ]; then
+		config_get alias_list "$cfg" alias
+		for alias in $alias_list; do
+			 procd_append_param command -y "$alias"
+		done
+	fi
 
 	config_get http "$cfg" listen_http
 	for listen in $http; do
 		 procd_append_param command -p "$listen"
 	done
 
-	config_get interpreter "$cfg" interpreter
-	for path in $interpreter; do
-		procd_append_param command -i "$path"
-	done
+	if [ "$setup_pending" = "0" ]; then
+		config_get interpreter "$cfg" interpreter
+		for path in $interpreter; do
+			procd_append_param command -i "$path"
+		done
 
-	config_get indexes "$cfg" index_page
-	for path in $indexes; do
-		procd_append_param command -I "$path"
-	done
+		config_get indexes "$cfg" index_page
+		for path in $indexes; do
+			procd_append_param command -I "$path"
+		done
+	fi
 
 	config_get https "$cfg" listen_https
 	config_get UHTTPD_KEY  "$cfg" key  /etc/uhttpd.key
@@ -216,10 +254,12 @@ start_instance()
 		append_bool "$cfg" redirect_https "-q" 0
 	}
 
-	config_get json_script "$cfg" json_script
-	for file in $json_script; do
-		[ -s "$file" ] && procd_append_param command -H "$file"
-	done
+	if [ "$setup_pending" = "0" ]; then
+		config_get json_script "$cfg" json_script
+		for file in $json_script; do
+			[ -s "$file" ] && procd_append_param command -H "$file"
+		done
+	fi
 
 	procd_close_instance
 }
