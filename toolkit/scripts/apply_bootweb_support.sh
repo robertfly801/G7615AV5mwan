@@ -69,6 +69,26 @@ for dp in dts_candidates:
     else:
         raise SystemExit(f"Could not find partition@1100000 in {dp}")
 
+# Audit M1/M2 guard: middle must be the ONLY writable pre-kernel
+# partition. If a future DTS edit drops read-only elsewhere (or the
+# middle patch above silently stops matching), fail the build here
+# instead of shipping a wider writable boot chain.
+import re as _re
+_src_dts = dts_candidates[0].read_text(encoding="utf-8")
+def _block(label):
+    m = _re.search(
+        r'partition@[0-9a-fA-F]+\s*\{\s*label\s*=\s*"' + _re.escape(label) +
+        r'";(.*?)\n\t\t\t\};', _src_dts, _re.S)
+    return m.group(1) if m else None
+_mid = _block("middle")
+if _mid is None or "read-only" in _mid:
+    raise SystemExit("middle partition is not RW after patch; refusing")
+for _label in ("u-boot", "others", "parameter tags", "wlan", "usercfg"):
+    _b = _block(_label)
+    if _b is None or "read-only" not in _b:
+        raise SystemExit(f"{_label} partition lost read-only; refusing (audit M1)")
+print("  [=] middle RW, u-boot/others/tags/wlan/usercfg still read-only")
+
 if changed_dts:
     for p in Path(".").glob("build_dir/target-*/linux-zte_zx279133/*g7615av5*.dtb"):
         p.unlink(missing_ok=True)
@@ -98,4 +118,11 @@ if [ "$WITH_USERLAND" -eq 1 ]; then
   "$CROSS_GCC" -Os -s -Wall -Wextra -o files/usr/sbin/zte-boot "$ZTE_BOOT_SRC"
   chmod 0755 files/usr/sbin/zte-boot
   ln -sf zte-boot files/usr/sbin/zx_bootweb_ctl
+  # Audit M2: staged userland must be a real executable ELF, not an
+  # empty/truncated artifact of a half-failed cross-compile.
+  [ -x files/usr/sbin/zte-boot ] || { echo "[!] zte-boot not executable" >&2; exit 1; }
+  [ "$(head -c 4 files/usr/sbin/zte-boot | od -An -tx1 | tr -d ' \n')" = "7f454c46" ] || {
+    echo "[!] zte-boot is not an ELF binary" >&2; exit 1; }
+  [ "$(readlink files/usr/sbin/zx_bootweb_ctl)" = "zte-boot" ] || {
+    echo "[!] zx_bootweb_ctl symlink wrong" >&2; exit 1; }
 fi

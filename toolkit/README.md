@@ -22,7 +22,7 @@
 ### 2. 默认推荐：传统直刷布局（模式 `[3]`）
 
 刷机脚本菜单直接按回车即为模式 `[3]`：
-- 先做全分区备份（`mtd1`~`mtd11`，CRC32 + SHA-256 校验），备份目录请妥善保存，这是日后回原厂的唯一依据；
+- 先做全分区备份（`mtd1`~`mtd11` 共 11 个真实分区，CRC32 + SHA-256 校验），备份目录请妥善保存，这是日后回原厂的唯一依据；计数口径：`mtd0` 是覆盖整片闪存的别名视图、`rootfs1/rootfs2` 是与 `kernel1/kernel2` 同偏移的别名视图，都不是独立存储，不在备份集内（BootWeb 页面按 `mtd0` 起编号列出别名，与这里的口径不同，见第三节分区对照表）；
 - 把 `initramfs.itb` 写进原厂当前**没在用**的那个 kernel 槽，改写 U-Boot 启动参数后进入 ZWRT 内存系统，再 `ubiformat` + `sysupgrade -n` 刷入正式固件；
 - 最终布局：`kernel @ 0x01700000`（16 MiB）+ `ubi @ 0x02700000`（217 MiB）。`u-boot`、校准参数（`parameter tags` / `wlan`）、`usercfg`、`middle` 不动；**原厂 `kernel1/2`、`osgi1/2`、`plugin_data` 会被覆盖**，原厂系统不再保留；
 - 之后在 LuCI / SSH 在线 `sysupgrade` 即可升级，台架上的 G7615AV5 一直用这个布局；
@@ -102,7 +102,7 @@ netsh interface ip set address "以太网 2" static 192.168.1.100 255.255.255.0 
   3. 进度条完成后点击 **「立即重启设备」**，等待约 55~65 秒即可进入 ZWRT 系统（`http://192.168.1.1/`）。
 
 ### 第 4 步：刷机完成与网卡恢复
-- 刷完后浏览器访问 **`http://192.168.1.1`**（用户名 `root`，默认无密码；可在「系统 → 语言和界面」自由切换 `Design` / `Argon` / `WinBox` 主题）。
+- 刷完后浏览器访问 **`http://192.168.1.1`**：首次启动是**首次设置向导**，须用**有线连接**先设置 root 密码（设置前 LuCI/SSH 管理入口关闭、WiFi 不广播，空密码 SSH 会被拒绝）；设好密码后用 `root` + 刚设置的密码登录（可在「系统 → 语言和界面」自由切换 `Design` / `Argon` / `WinBox` 主题）。
 - 全部机器刷完后，可恢复电脑网卡原 MAC 与 DHCP：
   ```powershell
   Remove-NetAdapterAdvancedProperty -Name "以太网 2" -RegistryKeyword "NetworkAddress"
@@ -131,6 +131,22 @@ zte-boot bootweb && reboot
   1. `mtd0 ~ mtd7`（含引导、校准及原厂主系统 `kernel1`）从未被改动，无需还原；
   2. 若曾执行过「重建 UBI」，在 BootWeb 网页展开 **「展开原厂分区还原列表」**，依次选齐 `backups\` 目录下的 `mtd8_kernel2.bin`、`mtd9_osgi1.bin`、`mtd10_osgi2.bin`、`mtd11_plugin_data.bin`，点击 **「上传并还原」** 自动写回并逐页校验；
   3. 点击 **「卸载 BootWeb 并恢复原厂引导」**，校验 `kernel1` 通过后将自动恢复原厂 U-Boot 环境变量并清空 `middle` 分区，重启彻底回到出厂状态。
+
+> ⚠️ **BootWeb 页面分区大小标注有误（已知问题，BootWeb 无源码暂无法修页面）**：页面把 `others` 标成 512K、`parameter tags` 标成 1M、`usercfg` 标成 2M、`middle`（页面名 `middleware`）标成 1M，与实际不符；页面命名（`framework1/2`、`preplugin_data`）也与备份文件命名（`osgi1/2`、`plugin_data`）不一致。判断备份是否完整、选还原文件时，**以下表和备份文件名大小为准，不要按页面标注判断**；还原前核对所选文件大小与下表一致。
+
+| 分区（备份名） | 偏移 | 实际大小 | BootWeb 页面名/标注 |
+| :--- | :--- | :--- | :--- |
+| `mtd1_u-boot.bin` | `0x0000000` | 3 MiB | `u-boot` |
+| `mtd2_others.bin` | `0x0300000` | 2 MiB | `others`（误标 512K） |
+| `mtd3_parameter_tags.bin` | `0x0500000` | 2 MiB | `parameter-tags`（误标 1M） |
+| `mtd4_wlan.bin` | `0x0700000` | 2 MiB | `wlan` |
+| `mtd5_usercfg.bin` | `0x0900000` | 8 MiB | `usercfg`（误标 2M） |
+| `mtd6_middle.bin` | `0x1100000` | 6 MiB | `middleware`（误标 1M） |
+| `mtd7_kernel1.bin` | `0x1700000` | 48 MiB | `kernel1` |
+| `mtd8_kernel2.bin` | `0x4700000` | 48 MiB | `kernel2` |
+| `mtd9_osgi1.bin` | `0x7700000` | 44 MiB | `framework1` |
+| `mtd10_osgi2.bin` | `0xa300000` | 44 MiB | `framework2` |
+| `mtd11_plugin_data.bin` | `0xcf00000` | 49 MiB | `preplugin_data` |
 
 ---
 
@@ -266,9 +282,11 @@ zte-boot bootweb && reboot
   wsl -u root -- bash scripts/wsl_build_g7615av5.sh        # 传统过渡 initramfs.itb                → firmware\
   ```
 - **极端情况 TTL 救回原厂**（3.3V USB-TTL，`115200 8N1`，严禁接 VCC，中断进 U-Boot）：
+  下面这串是**原厂布局**的 `mtdparts`，与刷机脚本写入的 legacy 布局 `ZWRT_MTDPARTS`（16m kernel + 217m ubi）是两套不同的字符串，不要混用。其中 `rootfs1/rootfs2` 是与 `kernel1/kernel2` 同偏移的别名（原厂启动参数 `root=/dev/mtdblock12|13` 指向它们），必须保留；`whole flash` 是整片别名。整串 SHA-256（不含引号与换行）为 `e55f4925d2df0182e1c1f91b0e8bfba6784d331c7b26afca568d7bf5773dd372`，抄写后先 `printenv mtdparts` 逐字核对再 `saveenv`，抄错一位分区就错位：
   ```text
   setenv bootcmd 'zxboot'
-  setenv mtdparts 'mtdparts=spi-nand0:256m@0x0(whole flash),3m@0x0(u-boot),2m@0x300000(others),2m@0x500000(parameter tags),2m@0x700000(wlan),8m@0x900000(usercfg),6m@0x1100000(middle),48m@0x1700000(kernel1),48m@0x4700000(kernel2),44m@0x7700000(osgi1),44m@0xa300000(osgi2),49m@0xcf00000(plugin_data),48m@0x1700000(rootfs1),48m@0x4700000(rootfs2),'
+  setenv mtdparts 'mtdparts=spi-nand0:256m@0x0(whole flash),3m@0x0(u-boot),2m@0x300000(others),2m@0x500000(parameter tags),2m@0x700000(wlan),8m@0x900000(usercfg),6m@0x1100000(middle),48m@0x1700000(kernel1),48m@0x4700000(kernel2),44m@0x7700000(osgi1),44m@0xa300000(osgi2),49m@0xcf00000(plugin_data),48m@0x1700000(rootfs1),48m@0x4700000(rootfs2)'
+  printenv mtdparts
   saveenv
   reset
   ```

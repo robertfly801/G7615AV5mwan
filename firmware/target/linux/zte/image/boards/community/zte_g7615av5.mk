@@ -3,9 +3,13 @@
 # ZTE ZXHN G7615AV5 (FTTR Wi-Fi 6 master gateway, HW V2.0, vid=104):
 #  - ZX279133 (133s, dual Cortex-A53), 512 MiB DDR3L (dedicated 32 MiB Wi-Fi
 #    WOE offload @ 0x93000000),
-#    256 MiB SPI-NAND (16 MiB raw FIT kernel @ 0x01700000 + 217 MiB shared
-#    dynamic UBI @ 0x02700000, preserving u-boot/others/parameter tags/wlan/
-#    usercfg/middle read-only).
+#    256 MiB SPI-NAND. Two layouts share this image (audit L1):
+#    legacy = 16 MiB raw FIT kernel @ 0x01700000 + 217 MiB shared
+#    dynamic UBI @ 0x02700000 (the DTS table); BootWeb unified =
+#    OEM kernel1 preserved + 185 MiB UBI @ 0x04700000 via BootWeb's
+#    runtime FDT patch. u-boot/others/parameter tags/wlan/usercfg
+#    stay read-only in both; middle is RO in the DTS and made RW
+#    only by the build-time apply_bootweb_support.sh.
 #  - 1x 2.5G RTL8226B (MDIO0 PHY1, reset gpio1.0) attached via ZX279201A
 #    companion switch (SSP0 spi-cpha + 10GBASE-R UNI57 PPU D-19/D-20 offload)
 #    + 3x 1G + dual USB xHCI + 16-bit front-panel shift-register LEDs.

@@ -51,12 +51,29 @@
  *             clock=gpio1.10, latch=gpio1.11); all visible front-panel LEDs
  *             hardware-verified.
  *
- * Flash layout follows the plain "kernel + shared UBI" scheme used by
- * F7005MV3/G7615 in ZWRT. The FIT starts at the physical start of the
- * OEM kernel1 slot (0x1700000) so the vendor chainloader can still boot it:
- *   0x0000000..0x0170000  u-boot/others/tags/wlan/usercfg/middle  (RO)
- *   0x0170000..0x0270000  kernel  16 MiB  bare FIT
+ * Flash layout: TWO mutually exclusive layouts share this DTS
+ * (audit L1 -- this comment used to describe only the first):
+ *
+ * Legacy 217 MiB layout (what the partition table below declares):
+ *   0x0000000..0x0170000  u-boot/others/tags/wlan/usercfg/middle
+ *   0x0170000..0x0270000  kernel  16 MiB  bare FIT (starts at the
+ *                         physical start of the OEM kernel1 slot so
+ *                         the vendor chainloader can still boot it)
  *   0x0270000..0x10000000 ubi    217 MiB linux,ubi (rootfs + rootfs_data)
+ *
+ * BootWeb unified 185 MiB layout (toolkit mode [1]): the OEM
+ * kernel1 (48 MiB @0x1700000) is preserved, BootWeb lives in
+ * middle, and the UBI is 185 MiB @0x4700000 holding
+ * kernel+rootfs+rootfs_data volumes. That layout is NOT what this
+ * DTS declares; BootWeb patches the kernel FIT's FDT partition
+ * table at runtime. Do not "fix" the table below to 185 MiB
+ * without changing BootWeb's patcher in lockstep.
+ *
+ * middle is read-only in this source. The build-time
+ * apply_bootweb_support.sh removes read-only from middle ONLY
+ * (u-boot/others/tags/wlan/usercfg stay RO) so zte-boot can switch
+ * boot mode; the whole 6 MiB then becomes userland-writable
+ * (audit M1, split deferred -- see toolkit/tools/zte_boot.c).
  */
 /dts-v1/;
 
