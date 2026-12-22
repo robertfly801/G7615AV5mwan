@@ -77,7 +77,13 @@ for key in ("PKG_SOURCE_DATE", "PKG_SOURCE_VERSION"):
         raise SystemExit(f"Failed to update {key} in {dst_p}")
 
 # ZWRT (OpenWrt 25.12+) packs git checkouts as .tar.zst rather than LEDE's .tar.xz,
-# so use the verified .tar.zst SHA-256 for procd 2026-06-17 (60fdbf00e924fff0a510c4ec31c520d35e69bfe1).
+# so use the .tar.zst SHA-256 for procd 2026-06-17 recorded below
+# (bd9e510b303b58f1edb1bfc4629e523f9a96c80a5b66cf5c972f9245bfec5596).
+# NOTE (audit F11): the previous comment cited a different, 40-hex value;
+# comment aligned to the code value 2026-12-22. The code value is what the
+# download hash check enforces (fail-closed); its upstream provenance
+# still needs confirmation against the LEDE procd Makefile at the pinned
+# commit in inputs.lock.json (external_build_inputs.coolsnowwolf-lede).
 zst_hash = "bd9e510b303b58f1edb1bfc4629e523f9a96c80a5b66cf5c972f9245bfec5596"
 dst, n = re.subn(r"^PKG_MIRROR_HASH:=.*$", f"PKG_MIRROR_HASH:={zst_hash}", dst, count=1, flags=re.M)
 if n != 1:

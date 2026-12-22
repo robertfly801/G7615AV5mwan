@@ -1,0 +1,9 @@
+# P1 (audit F7): actions are pinned by full SHA in inputs.lock.json;
+# Dependabot proposes bumps as reviewable PRs. A bump PR must update
+# inputs.lock.json and the workflow uses: lines together or CI gates fail.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

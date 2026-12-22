@@ -38,6 +38,26 @@ ZWRT_MARKER=".git/zwrt-g7615av5-build"
 ZWRT_OUT_SUBDIR="bin/targets/zte/zx279133"
 export REPO_DIR ZWRT_REPO ZWRT_BRANCH ZWRT_SRC WINBOX_REPO WINBOX_SRC JOBS ZWRT_MARKER ZWRT_OUT_SUBDIR
 
+# P1 (audit F10): when this toolkit lives inside the pinned source
+# collection, inputs.lock.json one level up is the single source for
+# external inputs. Local builds that follow floating refs must say so.
+ZWRT_LOCK_FILE="$REPO_DIR/../inputs.lock.json"
+zwrt_lock_pin() {  # $1 = external_build_inputs key; prints commit or nothing
+  [ -f "$ZWRT_LOCK_FILE" ] || return 0
+  python3 - "$ZWRT_LOCK_FILE" "$1" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1]))["external_build_inputs"][sys.argv[2]]["commit"])
+except Exception:
+    pass
+PY
+}
+if [ -f "$ZWRT_LOCK_FILE" ]; then
+  echo "[!] NON-LOCKED local build: ZWRT source follows $ZWRT_REPO@$ZWRT_BRANCH (floating),"
+  echo "[!] not the firmware pin in inputs.lock.json. CI candidate builds are the locked path;"
+  echo "[!] do not treat local output as identical to a CI candidate."
+fi
+
 # Same package set as CI ("Install ZWRT build dependencies"), with virtual package names
 # replaced by the real ones so the "already installed?" check is accurate.
 ZWRT_DEPS=(
@@ -289,7 +309,14 @@ zwrt_stage_overlay() {  # $@ = directories below REPO_DIR, later ones win
 # Add the feed with luci-app-filetransfer / luci-app-argon-config.
 zwrt_add_third_feed() {
   if ! grep -q '^src-git third ' feeds.conf.default; then
-    echo 'src-git third https://github.com/jjm2473/openwrt-third.git;main' >> feeds.conf.default
+    local pin
+    pin="$(zwrt_lock_pin openwrt-third)"
+    if [ -n "$pin" ]; then
+      echo "src-git third https://github.com/jjm2473/openwrt-third.git^$pin" >> feeds.conf.default
+    else
+      echo "[!] WARNING: no inputs.lock.json pin; third feed follows floating ;main (audit F1/F10)" >&2
+      echo 'src-git third https://github.com/jjm2473/openwrt-third.git;main' >> feeds.conf.default
+    fi
   fi
 }
 

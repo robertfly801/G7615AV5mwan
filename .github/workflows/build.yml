@@ -53,13 +53,20 @@ jobs:
             subversion swig texinfo unzip vim wget xmlto xxd zlib1g-dev zstd file
             gcc-multilib g++-multilib lib32gcc-s1 libc6-dev-i386
           )
-          AVAIL=()
+          AVAIL=(); SKIPPED=()
           for p in "${PKGS[@]}"; do
             if apt-cache show "$p" >/dev/null 2>&1; then
               AVAIL+=("$p")
+            else
+              SKIPPED+=("$p")
             fi
           done
+          printf '%s\n' "${SKIPPED[@]}" > apt-skipped.txt
+          if [ "${#SKIPPED[@]}" -gt 0 ]; then
+            echo "::warning::apt packages unavailable on this runner image: ${SKIPPED[*]}"
+          fi
           sudo apt-get install -y "${AVAIL[@]}"
+          dpkg-query -W -f='${Package} ${Version}\n' "${AVAIL[@]}" > apt-versions.txt
 
       - name: Stage in-repo firmware tree
         run: |
@@ -73,14 +80,14 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: zwrt/dl
-          key: zwrt-dl-${{ hashFiles('inputs.lock.json', 'firmware/feeds.conf.default') }}
+          key: zwrt-dl-${{ hashFiles('inputs.lock.json', 'firmware/feeds.conf.default', 'firmware/package/**/Makefile', 'firmware/tools/**/Makefile', 'firmware/toolchain/**/Makefile') }}
 
       - name: Restore ccache
         id: cache-ccache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: zwrt/.ccache
-          key: zwrt-ccache-${{ hashFiles('inputs.lock.json') }}
+          key: zwrt-ccache-${{ hashFiles('inputs.lock.json', '.github/workflows/build.yml') }}
 
       - name: Restore host tools & cross-toolchain
         id: cache-toolchain
@@ -90,7 +97,7 @@ jobs:
             zwrt/staging_dir/host
             zwrt/staging_dir/hostpkg
             zwrt/staging_dir/toolchain-*
-          key: zwrt-toolchain-${{ hashFiles('inputs.lock.json', 'firmware/tools/**', 'firmware/toolchain/**') }}
+          key: zwrt-toolchain-${{ hashFiles('inputs.lock.json', '.github/workflows/build.yml', 'firmware/tools/**', 'firmware/toolchain/**') }}
 
       - name: Configure ccache & refresh toolchain stamps
         run: |
@@ -123,16 +130,25 @@ jobs:
           }
           cd zwrt
           cp feeds.conf.default feeds.conf.orig
-          bash ../toolkit/scripts/apply_upstream_cve_updates.sh .
+          LEDE_COMMIT="$PIN_COOLSNOWWOLF_LEDE" LEDE_REPO="https://github.com/${REPO_COOLSNOWWOLF_LEDE}.git" bash ../toolkit/scripts/apply_upstream_cve_updates.sh .
           python3 - <<'PY'
           from pathlib import Path
           p = Path("package/kernel/linux/modules/fs.mk")
           s = p.read_text()
+          def sub(old, new, s):
+              n = s.count(old)
+              if n != 1:
+                  raise SystemExit(f"::error::fs.mk patch: expected exactly 1 occurrence of {old!r}, found {n}")
+              return s.replace(old, new)
           if "+kmod-fs-netfs\nendef" not in s:
-              s = s.replace("    +kmod-dnsresolver\nendef", "    +kmod-dnsresolver \\\n    +kmod-fs-netfs\nendef")
-          s = s.replace("FILES:=$(if $(K618),,$(LINUX_DIR)/fs/netfs/netfs.ko)", "FILES:=$(LINUX_DIR)/fs/netfs/netfs.ko")
-          s = s.replace("AUTOLOAD:=$(if $(K618),,$(call AutoLoad,28,netfs))", "AUTOLOAD:=$(call AutoLoad,28,netfs)")
+              s = sub("    +kmod-dnsresolver\nendef",
+                      "    +kmod-dnsresolver \\\n    +kmod-fs-netfs\nendef", s)
+          s = sub("FILES:=$(if $(K618),,$(LINUX_DIR)/fs/netfs/netfs.ko)",
+                  "FILES:=$(LINUX_DIR)/fs/netfs/netfs.ko", s)
+          s = sub("AUTOLOAD:=$(if $(K618),,$(call AutoLoad,28,netfs))",
+                  "AUTOLOAD:=$(call AutoLoad,28,netfs)", s)
           p.write_text(s)
+          print("fs.mk patch applied with count assertions")
           PY
           rm -rf package/luci-theme-winbox
           fetch_pin "$REPO_LUCI_THEME_WINBOX" "$PIN_LUCI_THEME_WINBOX" package/luci-theme-winbox
@@ -148,6 +164,13 @@ jobs:
           WBEOF
           chmod 0755 package/luci-theme-winbox/root/etc/uci-defaults/30_luci-theme-winbox
           (export BUILD_DIR="$PWD"; . ../toolkit/scripts/wsl_build_common.sh; zwrt_stage_overlay files files-full)
+          for f in etc/uci-defaults/95-zwrt-g7615av5-tuning \
+                   etc/uci-defaults/80-zwrt-zmesh-edition \
+                   etc/uci-defaults/98-zwrt-fttr-master \
+                   usr/share/nftables.d/chain-post/raw_prerouting/20-lan-multicast-notrack.nft \
+                   www/luci-static/resources/winbox/addons.json; do
+            test -f "files/$f" || { echo "::error::overlay file missing after staging: $f"; exit 1; }
+          done
           cp feeds.conf.orig feeds.conf.default
           echo "src-git third https://github.com/${REPO_OPENWRT_THIRD}.git^${PIN_OPENWRT_THIRD}" >> feeds.conf.default
           ./scripts/feeds update -a
@@ -157,6 +180,7 @@ jobs:
           git -C /tmp/lede_luci_ovpn fetch -q --depth 1 --filter=blob:none origin "$PIN_COOLSNOWWOLF_LUCI"
           git -C /tmp/lede_luci_ovpn sparse-checkout set applications/luci-app-openvpn-server
           git -C /tmp/lede_luci_ovpn checkout -q FETCH_HEAD
+          [ "$(git -C /tmp/lede_luci_ovpn rev-parse HEAD)" = "$PIN_COOLSNOWWOLF_LUCI" ] || { echo "::error::openvpn pin mismatch"; exit 1; }
           cp -a /tmp/lede_luci_ovpn/applications/luci-app-openvpn-server feeds/luci/applications/luci-app-openvpn-server
           chmod -R a+rX,go-w feeds/luci/applications/luci-app-openvpn-server
           ./scripts/feeds update -i luci
@@ -264,8 +288,7 @@ jobs:
           EOF
 
           make defconfig
-          grep -q '^CONFIG_PACKAGE_mwan3=y' .config || { echo "::error::mwan3 not selected after defconfig"; exit 1; }
-          grep -q '^CONFIG_PACKAGE_luci-app-mwan3=y' .config || { echo "::error::luci-app-mwan3 not selected after defconfig"; exit 1; }
+          python3 ../scripts/ci/check_product.py --expected ../scripts/ci/expected-packages.txt --config .config
           make download -j"$(nproc)"
           bash ../toolkit/scripts/apply_bootweb_support.sh --with-userland .
           (set +o pipefail; yes "" | make target/linux/compile -j"$(nproc)") || make target/linux/compile -j"$(nproc)" < /dev/null
@@ -273,19 +296,40 @@ jobs:
           mkdir -p ../candidate_assets
           cp -v bin/targets/zte/zx279133/*g7615av5*squashfs-sysupgrade.bin ../candidate_assets/zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin
           cp -v bin/targets/zte/zx279133/*g7615av5*.manifest ../candidate_assets/zwrt-g7615av5-full-mwan3.manifest
+          cp -v .config ../candidate_assets/build.config
+          cp -v feeds.conf.default ../candidate_assets/feeds.conf.final
           CCACHE_DIR="$PWD/.ccache" ccache -s || true
 
       - name: Product gate (blocking)
+        env:
+          BUILD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          python3 scripts/ci/check_product.py \
+            --manifest candidate_assets/zwrt-g7615av5-full-mwan3.manifest \
+            --image candidate_assets/zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin
           cd candidate_assets
-          grep -q '^mwan3 - ' zwrt-g7615av5-full-mwan3.manifest || { echo "::error::mwan3 missing from manifest"; exit 1; }
-          grep -q '^luci-app-mwan3 - ' zwrt-g7615av5-full-mwan3.manifest || { echo "::error::luci-app-mwan3 missing from manifest"; exit 1; }
-          SIZE=$(stat -c%s zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin)
-          echo "image size: $SIZE"
-          [ "$SIZE" -gt 10000000 ] && [ "$SIZE" -lt 200000000 ] || { echo "::error::image size out of sane range"; exit 1; }
-          cp ../inputs.lock.json .
-          sha256sum zwrt-* inputs.lock.json > SHA256SUMS.txt
+          cp ../inputs.lock.json ../apt-versions.txt ../apt-skipped.txt .
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          def sha(p):
+              return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+          inputs = {
+              "build_commit": os.environ["BUILD_SHA"],
+              "runner_image_os": os.environ.get("ImageOS", ""),
+              "runner_image_version": os.environ.get("ImageVersion", ""),
+              "inputs_lock_sha256": sha("inputs.lock.json"),
+              "config_sha256": sha("build.config"),
+              "feeds_final_sha256": sha("feeds.conf.final"),
+              "apt_versions_sha256": sha("apt-versions.txt"),
+              "manifest_sha256": sha("zwrt-g7615av5-full-mwan3.manifest"),
+          }
+          Path("build-inputs.json").write_text(json.dumps(inputs, indent=2, sort_keys=True) + "\n")
+          print(json.dumps(inputs, indent=2, sort_keys=True))
+          PY
+          sha256sum zwrt-* inputs.lock.json build-inputs.json build.config \
+            feeds.conf.final apt-versions.txt apt-skipped.txt > SHA256SUMS.txt
           ls -lh; cat SHA256SUMS.txt
 
       - name: Save caches (success only)

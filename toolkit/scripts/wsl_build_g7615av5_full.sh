@@ -34,8 +34,19 @@ build_full() {
       --exclude="/dist/" --exclude="/docs/" --exclude="/screenshots/" --exclude="/tools/" \
       "${wb_src%/}/" "$BUILD_DIR/package/luci-theme-winbox/"
   else
-    echo "[*] Cloning luci-theme-winbox from $WINBOX_REPO"
-    git clone --depth 1 "$WINBOX_REPO" "$BUILD_DIR/package/luci-theme-winbox"
+    local wb_pin
+    wb_pin="$(zwrt_lock_pin luci-theme-winbox)"
+    if [ -n "$wb_pin" ]; then
+      echo "[*] Fetching luci-theme-winbox at locked pin $wb_pin"
+      git init -q "$BUILD_DIR/package/luci-theme-winbox"
+      git -C "$BUILD_DIR/package/luci-theme-winbox" remote add origin "$WINBOX_REPO"
+      git -C "$BUILD_DIR/package/luci-theme-winbox" fetch -q --depth 1 origin "$wb_pin"
+      git -C "$BUILD_DIR/package/luci-theme-winbox" checkout -q FETCH_HEAD
+      [ "$(git -C "$BUILD_DIR/package/luci-theme-winbox" rev-parse HEAD)" = "$wb_pin" ] || { echo "[ERROR] winbox pin mismatch" >&2; exit 1; }
+    else
+      echo "[!] WARNING: no inputs.lock.json pin; cloning luci-theme-winbox HEAD (floating, audit F1/F10)" >&2
+      git clone --depth 1 "$WINBOX_REPO" "$BUILD_DIR/package/luci-theme-winbox"
+    fi
     rm -rf "$BUILD_DIR/package/luci-theme-winbox/.git" "$BUILD_DIR/package/luci-theme-winbox/screenshots" "$BUILD_DIR/package/luci-theme-winbox/.re"
   fi
   # Keep WinBox available as an optional theme without hijacking luci.main.mediaurlbase
@@ -63,7 +74,21 @@ WBEOF
 
   echo "[*] Upgrading luci-app-openvpn-server to 3.0.1-r4 (LuCI 25.12 JS, APK-compatible, non-blocking PKI)"
   local ovpn_luci_cache="/tmp/lede_luci_ovpn"
-  if [ ! -d "$ovpn_luci_cache/.git" ]; then
+  local ovpn_pin
+  ovpn_pin="$(zwrt_lock_pin coolsnowwolf-luci)"
+  if [ -n "$ovpn_pin" ]; then
+    # Cache is valid only at the locked commit; never reuse a stale clone.
+    if [ "$(git -C "$ovpn_luci_cache" rev-parse HEAD 2>/dev/null || true)" != "$ovpn_pin" ]; then
+      rm -rf "$ovpn_luci_cache"
+      git init -q "$ovpn_luci_cache"
+      git -C "$ovpn_luci_cache" remote add origin https://github.com/coolsnowwolf/luci.git
+      git -C "$ovpn_luci_cache" fetch -q --depth 1 --filter=blob:none origin "$ovpn_pin"
+      git -C "$ovpn_luci_cache" sparse-checkout set applications/luci-app-openvpn-server
+      git -C "$ovpn_luci_cache" checkout -q FETCH_HEAD
+      [ "$(git -C "$ovpn_luci_cache" rev-parse HEAD)" = "$ovpn_pin" ] || { echo "[ERROR] openvpn pin mismatch" >&2; exit 1; }
+    fi
+  elif [ ! -d "$ovpn_luci_cache/.git" ]; then
+    echo "[!] WARNING: no inputs.lock.json pin; openvpn from floating branch openwrt-25.12 (audit F1/F10)" >&2
     rm -rf "$ovpn_luci_cache"
     git clone --depth 1 --no-checkout --filter=blob:none --sparse -b openwrt-25.12 https://github.com/coolsnowwolf/luci.git "$ovpn_luci_cache"
     git -C "$ovpn_luci_cache" sparse-checkout set applications/luci-app-openvpn-server
