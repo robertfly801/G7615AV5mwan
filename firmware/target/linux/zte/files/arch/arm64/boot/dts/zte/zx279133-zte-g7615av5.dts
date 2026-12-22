@@ -86,21 +86,49 @@
 		};
 	};
 
+	chosen {
+		/* Audit H7 handshake: DTS geometry is legacy-217; BootWeb may
+		 * patch to unified bootweb-185 per layout-version 1 rules.
+		 * Any partition rename/offset change must bump the version.
+		 * Firmware cross-checks this against probed geometry. */
+		zte,layout-id = "g7615av5-dts217-patchable-v1";
+		zte,layout-version = <1>;
+	};
+
+	/* Audit H1: reset is gpio1.9 (matches fxfall/ZWRT next and the
+	 * BootWeb GPIO research, 0x10d10054 bit9); gpio0.0 is the LED OE
+	 * line and must not be bound as reset. Long-press >=5s factory
+	 * reset is handled by /etc/rc.button/reset via gpio-button-hotplug. */
 	keys {
 		compatible = "gpio-keys";
 
 		button-reset {
 			label = "reset";
-			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 9 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
+			debounce-interval = <60>;
+		};
+
+		button-wps {
+			label = "wps";
+			gpios = <&gpio2 15 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_WPS_BUTTON>;
+			debounce-interval = <60>;
+		};
+
+		button-wlan {
+			label = "wlan";
+			gpios = <&gpio3 0 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_RFKILL>;
 			debounce-interval = <60>;
 		};
 	};
 
 	/*
 	 * Front-panel 16-bit active-low serial shift-register LEDs
-	 * (OEM ex_led_action_temp(); bit map hardware-verified on G7615AV5).
-	 * OEM OE line shares gpio0.0 with button-reset, so it is left unbound.
+	 * (OEM ex_led_action_temp(); control lines data=gpio1.7, clock=gpio1.10,
+	 * latch=gpio1.11 and bit map hardware-verified on G7615AV5).
+	 * OE (gpio0.0) polarity is not hardware-verified; left unbound.
 	 */
 	panel_leds: panel-leds {
 		compatible = "zte,zx279133-led-sr";
