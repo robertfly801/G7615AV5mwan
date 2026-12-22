@@ -187,7 +187,18 @@ jobs:
           [ "$(git -C /tmp/lede_luci_ovpn rev-parse HEAD)" = "$PIN_COOLSNOWWOLF_LUCI" ] || { echo "::error::openvpn pin mismatch"; exit 1; }
           cp -a /tmp/lede_luci_ovpn/applications/luci-app-openvpn-server feeds/luci/applications/luci-app-openvpn-server
           chmod -R a+rX,go-w feeds/luci/applications/luci-app-openvpn-server
+          # luci-app-filetransfer (third feed, pinned) ships legacy po/zh-cn;
+          # current luci.mk only generates i18n packages for po/<lang> where
+          # LUCI_LANG.<lang> exists (zh_Hans, alias zh-cn), so po/zh-cn
+          # silently yields no luci-i18n-filetransfer-zh-cn package.
+          # Normalize the directory name before indexing/installing.
+          FT_PO=feeds/third/luci-app-filetransfer/po
+          if [ -d "$FT_PO/zh-cn" ] && [ ! -d "$FT_PO/zh_Hans" ]; then
+            mv "$FT_PO/zh-cn" "$FT_PO/zh_Hans"
+          fi
+          [ -f "$FT_PO/zh_Hans/filetransfer.po" ] || { echo "::error::filetransfer zh_Hans translation missing after normalization"; exit 1; }
           ./scripts/feeds update -i luci
+          ./scripts/feeds update -i third
           ./scripts/feeds install -a
           # mwan3 from the in-repo pinned collection (no build-time clone).
           # luci-app-mwan3 Makefile includes ../../luci.mk, so it must live
