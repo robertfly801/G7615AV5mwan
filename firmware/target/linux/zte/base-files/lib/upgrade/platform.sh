@@ -1470,6 +1470,220 @@ zte_g100_do_upgrade() {
 	echo b 2>/dev/null > /proc/sysrq-trigger
 }
 
+# --- Single-slot transactional upgrade (audit C3/C4/H8) -----------------
+# Applies to layouts classified by lib/functions/zte_layout.sh as
+# bootweb-185 (kernel+rootfs UBI volumes, stock kernel1 must never be
+# written) and legacy-217 (kernel MTD + ubi rootfs). The layout probe
+# runs BEFORE any partition-name branch: previously a surviving
+# "kernel" MTD node in a BootWeb-patched FDT routed the upgrade into
+# the generic kernel+ubi path, which would erase/write stock kernel1
+# at 0x1700000 (C3). Write order is rootfs first, kernel last, config
+# volume last; every write is read-back SHA-256 verified; failure
+# after flash is touched holds in RAM and never reboots (C4). Capacity
+# is budgeted in LEBs before anything is deleted (H8).
+# Power loss mid-write can still leave new rootfs + old kernel on a
+# single-slot device; that window is closed by BootWeb recovery, not
+# by pretending atomicity.
+
+ZTE_SS_KTMP="/tmp/zte-ss-kernel.itb"
+ZTE_SS_KERNEL_MAX=$((0x1000000))
+
+zte_ss_board_dir() {
+	local board="$(zte_board_name)"
+	echo "sysupgrade-${board//,/_}"
+}
+
+# zte_check_ubi_budget <ubidev> <ksz> <rsz> <keep_data>
+# LEB-accurate capacity check. Reclaimable = avail + volumes we will
+# delete (kernel/rootfs, rootfs_data only when not keeping config).
+# Need = kernel + rootfs + rootfs_data floor + 1 LEB slack per volume.
+zte_check_ubi_budget() {
+	local ubidev="$1" ksz="$2" rsz="$3" keep="$4"
+	local leb avail need reclaim vol reserved data_lebs
+	leb="$(cat "/sys/class/ubi/$ubidev/eraseblock_size" 2>/dev/null)"
+	case "$leb" in ''|*[!0-9]*|0) v "budget: cannot read LEB size"; return 1 ;; esac
+	avail="$(cat "/sys/class/ubi/$ubidev/avail_eraseblocks" 2>/dev/null)"
+	case "$avail" in ''|*[!0-9]*) avail=0 ;; esac
+	reclaim="$avail"
+	data_lebs=0
+	for vol in kernel rootfs rootfs_data; do
+		local vdev
+		vdev="$(nand_find_volume "$ubidev" "$vol")"
+		[ -n "$vdev" ] || continue
+		reserved="$(cat "/sys/class/ubi/$vdev/reserved_ebs" 2>/dev/null)"
+		case "$reserved" in ''|*[!0-9]*) reserved=0 ;; esac
+		if [ "$vol" = "rootfs_data" ] && [ "$keep" = "1" ]; then
+			data_lebs="$reserved"
+		else
+			reclaim=$((reclaim + reserved))
+		fi
+	done
+	[ "$data_lebs" -gt 0 ] || data_lebs=$(( (8388608 + leb - 1) / leb ))
+	need=$(( (ksz + leb - 1) / leb + (rsz + leb - 1) / leb + data_lebs + 3 ))
+	if [ "$need" -gt "$reclaim" ]; then
+		v "budget: need $need LEBs, reclaimable $reclaim (avail $avail); refusing before touching flash"
+		return 1
+	fi
+	return 0
+}
+
+# Static image checks shared by check/do. Sets ZTE_SS_KSZ/RSZ/CMD/DIR.
+zte_ss_check_image() {
+	local img="$1" cmd ftype ktype rtype
+	ZTE_SS_DIR="$(zte_ss_board_dir)"
+	cmd="$(identify_if_gzip "$img")cat"
+	ZTE_SS_CMD="$cmd"
+	ftype="$(identify "$img" "$cmd" "")"
+	case "$ftype" in
+	fit|ubi|ubifs|squashfs)
+		v "single-slot: refusing bare $ftype image; use *-squashfs-sysupgrade.bin"
+		return 1 ;;
+	esac
+	if ! ($cmd < "$img" | tar tf - 2>/dev/null) | grep -qx "$ZTE_SS_DIR/"; then
+		v "single-slot: not a sysupgrade tar for this board (no $ZTE_SS_DIR/)"
+		return 1
+	fi
+	nand_do_platform_check "$(zte_board_name)" "$img" || return 1
+	ktype="$(identify_tar "$img" "$cmd" "$ZTE_SS_DIR/kernel")"
+	[ "$ktype" = "fit" ] || { v "single-slot: kernel is not FIT (${ktype:-missing})"; return 1; }
+	rtype="$(identify_tar "$img" "$cmd" "$ZTE_SS_DIR/root")"
+	[ "$rtype" = "squashfs" ] || { v "single-slot: root is not squashfs (${rtype:-missing})"; return 1; }
+	ZTE_SS_KSZ="$( ($cmd < "$img" | tar xOf - "$ZTE_SS_DIR/kernel" | wc -c) 2>/dev/null )"
+	ZTE_SS_RSZ="$( ($cmd < "$img" | tar xOf - "$ZTE_SS_DIR/root" | wc -c) 2>/dev/null )"
+	case "$ZTE_SS_KSZ" in ''|*[!0-9]*) ZTE_SS_KSZ=0 ;; esac
+	case "$ZTE_SS_RSZ" in ''|*[!0-9]*) ZTE_SS_RSZ=0 ;; esac
+	if [ "$ZTE_SS_KSZ" -le 0 ] || [ "$ZTE_SS_KSZ" -gt "$ZTE_SS_KERNEL_MAX" ]; then
+		v "single-slot: kernel size $ZTE_SS_KSZ outside 1..$ZTE_SS_KERNEL_MAX"
+		return 1
+	fi
+	[ "$ZTE_SS_RSZ" -gt 0 ] || { v "single-slot: root size unknown"; return 1; }
+	return 0
+}
+
+zte_ss_hold() {
+	v "single-slot: $*"
+	v "single-slot: flash may be half written; NOT rebooting. Image kept in RAM."
+	v "single-slot: recover via serial console or BootWeb (hold Reset at power-on)."
+	echo "zte single-slot sysupgrade hold: $*" > /dev/kmsg 2>/dev/null
+	sync
+	while :; do
+		[ -c /dev/console ] && /bin/busybox ash < /dev/console > /dev/console 2>&1
+		sleep 10
+	done
+}
+
+# Write one UBI volume from stdin producer, verify read-back SHA.
+# $1 ubidev $2 volname $3 size $4 sha $5 producer-command-string
+zte_ss_write_volume() {
+	local ubidev="$1" name="$2" size="$3" sha="$4" producer="$5"
+	local vdev vsha try=1
+	while [ "$try" -le 3 ]; do
+		ubirmvol "/dev/$ubidev" -N "$name" >/dev/null 2>&1
+		if ubimkvol "/dev/$ubidev" -N "$name" -s "$size" >/dev/null 2>&1; then
+			vdev="$(nand_find_volume "$ubidev" "$name")"
+			if [ -n "$vdev" ] && eval "$producer" | ubiupdatevol "/dev/$vdev" -s "$size" -; then
+				vsha="$(head -c "$size" "/dev/$vdev" | sha256sum | cut -d' ' -f1)"
+				[ "$vsha" = "$sha" ] && return 0
+				v "single-slot: $name read-back SHA mismatch (try $try/3)"
+			else
+				v "single-slot: $name write failed (try $try/3)"
+			fi
+		else
+			v "single-slot: cannot create $name volume (try $try/3)"
+		fi
+		try=$((try + 1))
+	done
+	return 1
+}
+
+zte_single_slot_check() {
+	# $1 image; layout already probed into ZTE_LAYOUT_ID
+	local ubidev keep=1
+	[ -f /tmp/sysupgrade.tgz ] || keep=0
+	zte_ss_check_image "$1" || return 74
+	ubidev="$(nand_find_ubi ubi)"
+	if [ -n "$ubidev" ]; then
+		local ksz_budget="$ZTE_SS_KSZ"
+		[ "$ZTE_LAYOUT_ID" = "legacy-217" ] && ksz_budget=0
+		zte_check_ubi_budget "$ubidev" "$ksz_budget" "$ZTE_SS_RSZ" "$keep" || return 74
+	fi
+	# Contradiction states are broken images/layouts, not -F material.
+	if [ "$ZTE_LAYOUT_ID" = "bootweb-185" ] && [ "$ZTE_HAS_KERNEL_MTD" = 1 ] && \
+	   [ "$ZTE_KERNEL_MTD_OFFSET" != "1700000" ]; then
+		v "single-slot: kernel MTD at unexpected offset 0x$ZTE_KERNEL_MTD_OFFSET in unified layout"
+		return 74
+	fi
+	if [ "$ZTE_LAYOUT_ID" = "legacy-217" ] && [ "$ZTE_HAS_KERNEL_VOL" = 1 ]; then
+		v "single-slot: kernel volume present in legacy geometry; contradictory layout"
+		return 74
+	fi
+	return 0
+}
+
+zte_single_slot_do_upgrade() {
+	local img="$1" ubidev ksha rsha keep=1
+	[ -f /tmp/sysupgrade.tgz ] || keep=0
+	# Phase 1: checks only, flash untouched on failure.
+	zte_single_slot_check "$img" || { v "single-slot: check failed; flash untouched"; return 1; }
+	nand_verify_tar_file "$img" "$ZTE_SS_CMD" || { v "single-slot: tar damaged; flash untouched"; return 1; }
+	rm -f "$ZTE_SS_KTMP"
+	if ! $ZTE_SS_CMD < "$img" | tar xOf - "$ZTE_SS_DIR/kernel" > "$ZTE_SS_KTMP" || [ ! -s "$ZTE_SS_KTMP" ]; then
+		v "single-slot: cannot extract kernel; flash untouched"; return 1
+	fi
+	ksha="$(sha256sum "$ZTE_SS_KTMP" | cut -d' ' -f1)"
+	rsha="$($ZTE_SS_CMD < "$img" | tar xOf - "$ZTE_SS_DIR/root" | sha256sum | cut -d' ' -f1)"
+	ubidev="$(nand_find_ubi ubi)"
+	[ -n "$ubidev" ] || { v "single-slot: ubi not attached; flash untouched"; return 1; }
+
+	# Phase 2: rootfs volume (old kernel still boots old rootfs_data;
+	# config volume is NOT deleted yet, unlike the old G100 flow).
+	zte_ss_write_volume "$ubidev" rootfs "$ZTE_SS_RSZ" "$rsha" \
+		"$ZTE_SS_CMD < $img | tar xOf - $ZTE_SS_DIR/root" || \
+		zte_ss_hold "rootfs write failed after retries"
+
+	# Phase 3: kernel last.
+	if [ "$ZTE_LAYOUT_ID" = "bootweb-185" ]; then
+		# CI_SKIP_KERNEL_MTD semantics: stock kernel1 MTD, if present
+		# in the FDT at all, is never erased or written.
+		CI_SKIP_KERNEL_MTD=1
+		zte_ss_write_volume "$ubidev" kernel "$ZTE_SS_KSZ" "$ksha" \
+			"cat $ZTE_SS_KTMP" || zte_ss_hold "kernel volume write failed after retries"
+	else
+		local kidx kdev try=1 ksha_r
+		kidx="$(find_mtd_index kernel)"
+		kdev="/dev/mtd$kidx"
+		while :; do
+			if flash_erase "$kdev" 0 0 && nandwrite -p "$kdev" "$ZTE_SS_KTMP"; then
+				sync
+				ksha_r="$(nanddump -q --bb=skipbad "$kdev" 2>/dev/null | head -c "$ZTE_SS_KSZ" | sha256sum | cut -d' ' -f1)"
+				[ "$ksha_r" = "$ksha" ] && break
+				v "single-slot: kernel MTD read-back mismatch (try $try/3)"
+			else
+				v "single-slot: kernel MTD write failed (try $try/3)"
+			fi
+			[ "$try" -ge 3 ] && zte_ss_hold "kernel MTD write failed after retries"
+			try=$((try + 1))
+		done
+	fi
+
+	# Phase 4: config volume last, only after kernel+rootfs verified.
+	if [ "$keep" = 1 ]; then
+		# Keep existing rootfs_data; restore config into it.
+		CI_UBIPART="ubi"; CI_ROOTPART="rootfs"
+		nand_do_restore_config || v "single-slot: warning: config restore failed; booting with defaults"
+	else
+		ubirmvol "/dev/$ubidev" -N rootfs_data >/dev/null 2>&1
+		ubimkvol "/dev/$ubidev" -N rootfs_data -m >/dev/null 2>&1 || \
+			v "single-slot: warning: rootfs_data recreate failed; preinit will recreate"
+	fi
+	sync
+	v "single-slot: sysupgrade done, kernel+rootfs SHA-256 verified"
+	umount -a 2>/dev/null
+	reboot -f
+	sleep 5
+	echo b 2>/dev/null > /proc/sysrq-trigger
+}
+
 platform_check_image() {
 	local k1 k ubi rfs rdata
 	case "$(zte_board_name)" in
@@ -1492,6 +1706,16 @@ platform_check_image() {
 			zte_sr1010_max_check_image "$1"
 			;;
 		*)
+			# Audit C3: layout probe BEFORE partition-name branches.
+			# A surviving "kernel" MTD node must not route a unified
+			# layout into the generic path that writes stock kernel1.
+			. /lib/functions/zte_layout.sh 2>/dev/null && zte_layout_probe
+			case "$ZTE_LAYOUT_ID" in
+			bootweb-185|legacy-217)
+				zte_single_slot_check "$1"
+				return $?
+				;;
+			esac
 			k1="$(find_mtd_index kernel1)"
 			ubi="$(find_mtd_index ubi)"
 			rfs="$(find_mtd_index rootfs)"
@@ -1586,6 +1810,13 @@ platform_do_upgrade() {
 			zte_sr1010_max_do_upgrade "$1"
 			;;
 		*)
+			. /lib/functions/zte_layout.sh 2>/dev/null && zte_layout_probe
+			case "$ZTE_LAYOUT_ID" in
+			bootweb-185|legacy-217)
+				zte_single_slot_do_upgrade "$1"
+				return $?
+				;;
+			esac
 			k1="$(find_mtd_index kernel1)"
 			ubi="$(find_mtd_index ubi)"
 			rfs="$(find_mtd_index rootfs)"
