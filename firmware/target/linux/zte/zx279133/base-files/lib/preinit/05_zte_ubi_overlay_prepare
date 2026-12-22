@@ -20,6 +20,11 @@
 # always reach the shared-UBI branch on a flash boot: the kernel attached
 # ubi0 and found rootfs, or it could not have mounted root at all.
 
+# Layout classification single source (audit C1): destructive paths are
+# gated on layout properties, never on board_name. If the library is
+# missing, fail closed: do not touch flash at all.
+. /lib/functions/zte_layout.sh 2>/dev/null || return 0
+
 zte_ubi_ensure_nodes() {
 	local d dev maj min
 
@@ -50,6 +55,13 @@ zte_find_ubi_by_mtd() {
 
 zte_prepare_dedicated_overlay_mtd() {
 	local mtd_idx="$1"
+	# Audit C1 hard gate: formatting is permitted only on a dedicated
+	# rootfs_data MTD (dedicated by construction) or a layout probed
+	# as dedicated-overlay. Shared/unknown layouts never reach ubiformat.
+	if [ "$2" != "dedicated-mtd" ] && [ "${ZTE_DESTRUCTIVE_OK:-0}" != "1" ]; then
+		echo "zx279133-preinit: layout ${ZTE_LAYOUT_ID:-unknown}: refusing destructive overlay prepare on mtd${mtd_idx}" > /dev/kmsg
+		return 0
+	fi
 	local ubidev f vname vol_cnt=0 has_rootfs_data=0 data_vol="" avail
 	local mig_mnt=/tmp/.zte_ubi_mig mig_bak=/tmp/.zte_ubi_sysupgrade.tgz
 
@@ -141,7 +153,7 @@ zte_prepare_dedicated_overlay_mtd() {
 
 do_zte_ubi_overlay_prepare() {
 	local board ubi_mtd rootfs_mtd data_mtd mtd_idx
-	local has_rootfs_data has_rootfs f vname
+	local has_rootfs_data has_rootfs has_kernel f vname
 
 	# RAM boots (separate initrd, or an initramfs built into the kernel:
 	# OpenWrt's /init exports INITRAMFS=1) never touch the flash. The flash
@@ -156,20 +168,9 @@ do_zte_ubi_overlay_prepare() {
 	fi
 	[ "$board" = "zte,zx279133-sr1010" ] && return 0
 
-	# ZTE G100S/G100P-17N3 (512M): the "ubi" partition overlaps stock
-	# kernel2/framework/plugin_data until the 464 MiB layout is installed.
-	# Never attach, format or recreate it here: skip RAM boots (initramfs
-	# without a separate initrd), skip when the kernel did not attach ubi0,
-	# and never fall through to the destructive dedicated-overlay path.
-	case "$board" in
-	zte,g100s-17n3)
-		grep -qE '^rootfs / rootfs |^tmpfs / tmpfs ' /proc/mounts 2>/dev/null && return 0
-		if [ ! -d /sys/class/ubi/ubi0 ]; then
-			echo "zx279133-preinit: $board: ubi0 not attached; leaving flash untouched" > /dev/kmsg
-			return 0
-		fi
-		;;
-	esac
+	# Audit C1: classify by layout geometry + volume set, not board
+	# name. Unknown geometry is fail-closed (no attach-format path).
+	zte_layout_probe
 
 	command -v ubiattach >/dev/null 2>&1 || return 0
 
@@ -179,7 +180,7 @@ do_zte_ubi_overlay_prepare() {
 
 	# Dual-UBI layout (e.g. Syzygy prod-single-104: "rootfs" + "rootfs_data", no "ubi")
 	if [ -z "$ubi_mtd" ] && [ -n "$rootfs_mtd" ] && [ -n "$data_mtd" ]; then
-		zte_prepare_dedicated_overlay_mtd "$data_mtd"
+		zte_prepare_dedicated_overlay_mtd "$data_mtd" dedicated-mtd
 		return 0
 	fi
 
@@ -194,16 +195,18 @@ do_zte_ubi_overlay_prepare() {
 
 	has_rootfs_data=0
 	has_rootfs=0
+	has_kernel=0
 	for f in /sys/class/ubi/ubi0_*/name; do
 		[ -r "$f" ] || continue
 		vname="$(cat "$f" 2>/dev/null)"
 		case "$vname" in
 			rootfs_data) has_rootfs_data=1 ;;
 			rootfs) has_rootfs=1 ;;
+			kernel) has_kernel=1 ;;
 		esac
 	done
 
-	if [ "$has_rootfs" -eq 1 ]; then
+	if [ "$has_rootfs" -eq 1 ] || [ "$has_kernel" -eq 1 ]; then
 		# Shared OpenWrt UBI (SR1010 Max / F7005MV3 / G7615AV5): rootfs is live on ubiblock.
 		# Never format/detach; only create rootfs_data in free space if absent.
 		if [ "$has_rootfs_data" -eq 0 ] && [ -c /dev/ubi0 ] && command -v ubimkvol >/dev/null 2>&1; then
@@ -214,13 +217,19 @@ do_zte_ubi_overlay_prepare() {
 		return 0
 	fi
 
-	case "$board" in
-	zte,g100s-17n3)
-		echo "zx279133-preinit: $board: no rootfs volume on ubi0; refusing destructive recovery" > /dev/kmsg
+	# No rootfs/kernel volume visible. This is either a dedicated
+	# overlay (formatting permitted) or a shared layout whose rootfs
+	# volume is missing / failed to attach (interrupted sysupgrade,
+	# FDT patch not applied, bad blocks). The latter must NEVER be
+	# formatted: kernel+rootfs+overlay would be destroyed together.
+	# Re-probe now that ubi0 may have attached, then let the hard
+	# gate in zte_prepare_dedicated_overlay_mtd decide.
+	zte_layout_probe
+	if [ "${ZTE_DESTRUCTIVE_OK:-0}" != "1" ]; then
+		echo "zx279133-preinit: layout $ZTE_LAYOUT_ID: no rootfs volume; refusing destructive recovery, leaving flash untouched" > /dev/kmsg
 		zte_ubi_ensure_nodes
 		return 0
-		;;
-	esac
+	fi
 
 	zte_prepare_dedicated_overlay_mtd "$mtd_idx"
 }
