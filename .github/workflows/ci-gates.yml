@@ -1,0 +1,41 @@
+name: CI gates (input + static)
+
+# Fail-closed gates per docs/MAINTENANCE.md. Product and cache-discipline
+# layers run inside the candidate build workflow.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: Input pinning + static discipline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Run fail-closed gates
+        run: python3 scripts/ci/check_gates.py
+
+      - name: Shellcheck repository scripts
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y >/dev/null
+          sudo apt-get install -y shellcheck >/dev/null
+          find scripts -name '*.sh' -print0 | xargs -0 -r shellcheck
+          echo "shellcheck OK"
