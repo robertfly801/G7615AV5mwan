@@ -19,5 +19,19 @@ if [ "$max_req" = "3" ]; then
 	changed=1
 fi
 
+# Audit S-02: HTTPS + redirect, but only when the ssl library exists;
+# redirecting to a non-listening 443 would lock out LuCI.
+if [ -f /lib/libustream-ssl.so ]; then
+	if ! uci -q get uhttpd.main.listen_https >/dev/null 2>&1; then
+		uci add_list uhttpd.main.listen_https='0.0.0.0:443'
+		uci add_list uhttpd.main.listen_https='[::]:443'
+		changed=1
+	fi
+	if [ "$(uci -q get uhttpd.main.redirect_https)" != "1" ]; then
+		uci set uhttpd.main.redirect_https='1'
+		changed=1
+	fi
+fi
+
 [ "$changed" = "1" ] && uci commit uhttpd
 exit 0

@@ -323,6 +323,12 @@ dropbear_instance()
 	[ "${RemotePortForward}" -eq 0 ] && procd_append_param command -k
 	[ -n "${ForceCommand}" ] && procd_append_param command -c "${ForceCommand}"
 	[ "${RootPasswordAuth}" -eq 0 ] && procd_append_param command -g
+	# Audit S-02: while root has no password (setup pending), root
+	# password auth is disabled regardless of config; pubkey unaffected.
+	if grep -q '^root::' /etc/shadow 2>/dev/null; then
+		procd_append_param command -g
+		logger -t dropbear -p daemon.warn "root password not set: root password auth disabled until setup"
+	fi
 	[ "${RootLogin}" -eq 0 ] && procd_append_param command -w
 	config_list_foreach "$1" 'keyfile' hk_config__keyfile
 	if [ -n "${rsakeyfile}" ]; then

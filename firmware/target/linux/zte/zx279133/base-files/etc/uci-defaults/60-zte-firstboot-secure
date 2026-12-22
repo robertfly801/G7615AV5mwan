@@ -1,0 +1,34 @@
+#!/bin/sh
+# Audit S-01/S-03 migration: tighten only configurations still in the
+# insecure default state; anything the user configured is untouched.
+# Setup-pending state is derived from empty root password (single
+# source); WiFi stays disabled until setup enables it over wired LAN.
+
+# WiFi: open/empty-key default ifaces get one shared random key.
+key=""
+for sec in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface/\1/p'); do
+	enc="$(uci -q get wireless.$sec.encryption)"
+	k="$(uci -q get wireless.$sec.key)"
+	case "$enc" in
+		none|owe|"") ;;
+		*) [ -n "$k" ] && continue ;;
+	esac
+	[ -z "$key" ] && key="$(head -c 8 /dev/urandom | hexdump -ve '1/1 "%02x"')"
+	# Fail closed: no key generated -> keep iface disabled, no open AP.
+	uci -q set wireless.$sec.encryption='sae-mixed'
+	[ -n "$key" ] && uci -q set wireless.$sec.key="$key"
+	uci -q set wireless.$sec.disabled='1'
+done
+uci -q commit wireless 2>/dev/null
+[ -f /etc/config/wireless ] && chmod 0600 /etc/config/wireless
+
+# Samba: auto-created guest-writable shares become authenticated RO.
+for sec in $(uci -q show samba4 2>/dev/null | sed -n 's/^samba4\.\([^.=]*\)=sambashare/\1/p'); do
+	if [ "$(uci -q get samba4.$sec.auto)" = "1" ] && [ "$(uci -q get samba4.$sec.guest_ok)" = "yes" ]; then
+		uci -q set samba4.$sec.guest_ok='no'
+		uci -q set samba4.$sec.read_only='yes'
+		logger -t firstboot-secure -p daemon.warn "samba auto share $sec tightened to authenticated read-only"
+	fi
+done
+uci -q commit samba4 2>/dev/null
+exit 0

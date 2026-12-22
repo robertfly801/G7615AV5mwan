@@ -86,9 +86,9 @@ for (let phy_name, phy in board.wlan) {
 		let country, encryption, defaults, num_global_macaddr;
 		if (band_name == '6g') {
 			country = '00';
-			encryption = 'owe';
+			encryption = 'sae';
 		} else {
-			encryption = 'none';
+			encryption = 'sae-mixed';
 		}
 		if (board.wlan.defaults) {
 			defaults = board.wlan.defaults.ssids?.[band_name]?.ssid ? board.wlan.defaults.ssids?.[band_name] : board.wlan.defaults.ssids?.all;
@@ -119,7 +119,7 @@ set ${si}.mode='ap'
 set ${si}.ssid='${defaults?.ssid || default_ssid}'
 set ${si}.encryption='${defaults?.encryption || encryption}'
 set ${si}.key='${defaults?.key || ""}'
-set ${si}.disabled='0'
+set ${si}.disabled='1'
 
 `);
 		config[name] = {};

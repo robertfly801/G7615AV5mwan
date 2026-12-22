@@ -162,7 +162,6 @@ seed_mt76_radio() {
 			if [ -z "$chan" ] || [ "$chan" = "auto" ]; then
 				uci -q set "wireless.$sec.channel=6" && changed=1
 			fi
-			uci -q set "wireless.$sec.disabled=0" && changed=1
 		elif [ "$band" = "5g" ]; then
 			if [ "$phy_supports_160" = "1" ] && \
 			   { [ -z "$htmode" ] || [ "$htmode" = "HE80" ]; }; then
@@ -171,7 +170,6 @@ seed_mt76_radio() {
 			if [ -z "$chan" ] || [ "$chan" = "auto" ]; then
 				uci -q set "wireless.$sec.channel=36" && changed=1
 			fi
-			uci -q set "wireless.$sec.disabled=0" && changed=1
 		fi
 
 		uci -q set "wireless.$sec.zte_defaults_seeded=1" && changed=1
