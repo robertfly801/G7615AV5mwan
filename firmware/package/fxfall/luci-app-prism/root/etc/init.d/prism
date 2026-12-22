@@ -1,0 +1,306 @@
+#!/bin/sh /etc/rc.common
+
+START=95
+STOP=15
+USE_PROCD=1
+
+PROG_CTL="/usr/libexec/prism/prism-ctl"
+PROG_RUN="/usr/libexec/prism/prism-run"
+RUNTIME_DIR="/var/run/prism"
+POSTUP_PID_FILE="/var/run/prism/postup.pid"
+
+compute_go_mem_params() {
+	local core_type="${1:-mihomo}"
+	local uci_limit="" uci_gogc="" mem_kb=0 k v mem_mib=0
+
+	GO_MEMLIMIT=""
+	GO_GOGC=""
+
+	config_get uci_limit config mem_limit ""
+	config_get uci_gogc config gogc ""
+
+	if [ -r /proc/meminfo ]; then
+		while read -r k v _; do
+			if [ "$k" = "MemTotal:" ]; then
+				case "$v" in
+					''|*[!0-9]*) ;;
+					*) mem_kb="$v" ;;
+				esac
+				break
+			fi
+		done < /proc/meminfo
+	fi
+
+	case "$uci_limit" in
+		0|off|OFF|none|NONE|disabled)
+			GO_MEMLIMIT=""
+			;;
+		''|auto|AUTO)
+			if [ "$mem_kb" -gt 0 ]; then
+				if [ "$core_type" = "singbox" ]; then
+					# Match sing-box-zte common/zxsec/memtune.go tiers so upstream
+					# sing-box binaries also get identical OOM protection.
+					if [ "$mem_kb" -le 196608 ]; then
+						GO_MEMLIMIT="24MiB"
+					elif [ "$mem_kb" -le 393216 ]; then
+						GO_MEMLIMIT="36MiB"
+					elif [ "$mem_kb" -le 786432 ]; then
+						GO_MEMLIMIT="56MiB"
+					elif [ "$mem_kb" -le 1572864 ]; then
+						GO_MEMLIMIT="96MiB"
+					fi
+				else
+					# Mihomo needs ~25% of MemTotal (e.g. ~101MiB on 406MiB 512M boards)
+					# to hold rulesets/geodata without GC thrashing while preventing OOM.
+					mem_mib=$((mem_kb / 4096))
+					if [ "$mem_kb" -le 196608 ]; then
+						[ "$mem_mib" -lt 24 ] && mem_mib=24
+						[ "$mem_mib" -gt 32 ] && mem_mib=32
+					elif [ "$mem_kb" -le 393216 ]; then
+						[ "$mem_mib" -lt 36 ] && mem_mib=36
+					else
+						[ "$mem_mib" -lt 48 ] && mem_mib=48
+						[ "$mem_mib" -gt 512 ] && mem_mib=512
+					fi
+					GO_MEMLIMIT="${mem_mib}MiB"
+				fi
+			fi
+			;;
+		*[!0-9]*)
+			if printf '%s' "$uci_limit" | grep -Eq '^[0-9]+([KMGT]i?B|B)$'; then
+				GO_MEMLIMIT="$uci_limit"
+			fi
+			;;
+		*)
+			[ "$uci_limit" -ge 16 ] 2>/dev/null && GO_MEMLIMIT="${uci_limit}MiB"
+			;;
+	esac
+
+	case "$uci_gogc" in
+		off|OFF)
+			GO_GOGC="off"
+			;;
+		''|auto|AUTO)
+			if [ "$mem_kb" -gt 0 ]; then
+				if [ "$core_type" = "singbox" ]; then
+					if [ "$mem_kb" -le 196608 ]; then
+						GO_GOGC="40"
+					elif [ "$mem_kb" -le 786432 ]; then
+						GO_GOGC="50"
+					elif [ "$mem_kb" -le 1572864 ]; then
+						GO_GOGC="65"
+					fi
+				else
+					if [ "$mem_kb" -le 196608 ]; then
+						GO_GOGC="30"
+					elif [ "$mem_kb" -le 786432 ]; then
+						GO_GOGC="40"
+					elif [ "$mem_kb" -le 1572864 ]; then
+						GO_GOGC="50"
+					else
+						GO_GOGC="60"
+					fi
+				fi
+			fi
+			;;
+		*[!0-9]*)
+			;;
+		*)
+			if [ "$uci_gogc" -ge 10 ] && [ "$uci_gogc" -le 500 ]; then
+				GO_GOGC="$uci_gogc"
+			fi
+			;;
+	esac
+}
+
+kill_stale_postup() {
+	if [ -f "$POSTUP_PID_FILE" ]; then
+		local old_pid
+		old_pid="$(cat "$POSTUP_PID_FILE" 2>/dev/null || true)"
+		rm -f "$POSTUP_PID_FILE"
+		case "$old_pid" in
+			''|*[!0-9]*) ;;
+			*)
+				if kill -0 "$old_pid" 2>/dev/null; then
+					kill "$old_pid" 2>/dev/null || true
+					wait "$old_pid" 2>/dev/null || true
+				fi
+				;;
+		esac
+	fi
+}
+
+prism_core_pids() {
+	local p comm seen=""
+	for p in \
+		$(pgrep -f "[-][d] ${RUNTIME_DIR} [-][f] ${RUNTIME_DIR}/[c]onfig[.]yaml" 2>/dev/null || true) \
+		$(pgrep -f "[r]un -D ${RUNTIME_DIR} -c ${RUNTIME_DIR}/[c]onfig[.]json" 2>/dev/null || true); do
+		[ "$p" != "$$" ] && [ "$p" != "${PPID:-0}" ] || continue
+		case " $seen " in *" $p "*) continue ;; esac
+		if [ -r "/proc/$p/comm" ]; then
+			comm="$(cat "/proc/$p/comm" 2>/dev/null || true)"
+			case "$comm" in
+				sh|ash|bash|busybox|pgrep|pkill|prism-ctl|prism-run|luci-sysupgrade*) continue ;;
+			esac
+		fi
+		seen="${seen:+$seen }$p"
+		printf '%s\n' "$p"
+	done
+}
+
+STOPPING_TUN_DEV=""
+
+short_wait_step() {
+	sleep 0.2 2>/dev/null || sleep 1
+}
+
+wait_core_stopped() {
+	local tun_dev prev_tun pids i=0 max_ticks=40
+	if ! sleep 0.2 2>/dev/null; then
+		max_ticks=8
+	fi
+	tun_dev="$(uci -q get prism.config.tun_device || echo 'prism0')"
+	prev_tun="${STOPPING_TUN_DEV:-}"
+	if [ -z "$prev_tun" ] && [ -f "$RUNTIME_DIR/applied.state" ]; then
+		prev_tun="$(sed -n 's/^tun=//p' "$RUNTIME_DIR/applied.state" 2>/dev/null | head -n 1)"
+	fi
+	while [ "$i" -lt "$max_ticks" ]; do
+		pids="$(prism_core_pids)"
+		if [ -z "$pids" ] && [ ! -d "/sys/class/net/$tun_dev" ] && \
+		   { [ -z "$prev_tun" ] || [ ! -d "/sys/class/net/$prev_tun" ]; }; then
+			return 0
+		fi
+		if [ -n "$pids" ]; then
+			if [ "$max_ticks" -eq 40 ]; then
+				if [ "$i" -eq 15 ]; then
+					kill $pids 2>/dev/null || true
+				elif [ "$i" -ge 30 ]; then
+					kill -9 $pids 2>/dev/null || true
+				fi
+			else
+				if [ "$i" -eq 3 ]; then
+					kill $pids 2>/dev/null || true
+				elif [ "$i" -ge 6 ]; then
+					kill -9 $pids 2>/dev/null || true
+				fi
+			fi
+		fi
+		short_wait_step
+		i=$((i + 1))
+	done
+	pids="$(prism_core_pids)"
+	[ -n "$pids" ] && kill -9 $pids 2>/dev/null || true
+	return 0
+}
+
+boot() {
+	start "$@"
+}
+
+start_service() {
+	local enabled core_bin core_type npu_offload
+	kill_stale_postup
+
+	config_load prism
+	config_get_bool enabled config enabled 0
+	if [ "$enabled" -ne 1 ]; then
+		"$PROG_CTL" down >/dev/null 2>&1 || true
+		return 0
+	fi
+
+	config_get core_type config core_type "mihomo"
+	case "$core_type" in
+		singbox|sing-box) core_type="singbox" ;;
+		*) core_type="mihomo" ;;
+	esac
+	config_get_bool npu_offload config npu_offload 1
+
+	if [ ! -c /dev/net/tun ]; then
+		modprobe tun >/dev/null 2>&1 || insmod tun >/dev/null 2>&1 || true
+		if [ ! -c /dev/net/tun ]; then
+			logger -t prism "error: /dev/net/tun device not available (is kmod-npu-tun/kmod-tun loaded?)"
+		fi
+	fi
+
+	if ! "$PROG_CTL" prepare; then
+		"$PROG_CTL" down >/dev/null 2>&1 || true
+		logger -t prism "prepare failed (missing core binary, invalid profile, or flowproxy DNS conflict)"
+		return 1
+	fi
+
+	core_bin="$("$PROG_CTL" resolve-core)"
+	[ -n "$core_bin" ] && [ -x "$core_bin" ] || {
+		"$PROG_CTL" down >/dev/null 2>&1 || true
+		"$PROG_CTL" set-error "core binary ($core_type) not found or not executable (upload or download core in Diagnostics tab)" >/dev/null 2>&1 || true
+		logger -t prism "core binary ($core_type) not found or not executable"
+		return 1
+	}
+
+	compute_go_mem_params "$core_type"
+
+	procd_open_instance "core"
+	if [ -x "$PROG_RUN" ]; then
+		if [ "$core_type" = "singbox" ]; then
+			logger -t prism "starting sing-box core: $core_bin run -D $RUNTIME_DIR -c $RUNTIME_DIR/config.json --disable-color (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
+		else
+			logger -t prism "starting mihomo core: $core_bin -d $RUNTIME_DIR -f $RUNTIME_DIR/config.yaml (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
+		fi
+		procd_set_param command "$PROG_RUN" "$core_type" "$core_bin"
+	elif [ "$core_type" = "singbox" ]; then
+		logger -t prism "starting sing-box core: $core_bin run -D $RUNTIME_DIR -c $RUNTIME_DIR/config.json --disable-color (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
+		procd_set_param command "$core_bin" run -D "$RUNTIME_DIR" -c "$RUNTIME_DIR/config.json" --disable-color
+	else
+		logger -t prism "starting mihomo core: $core_bin -d $RUNTIME_DIR -f $RUNTIME_DIR/config.yaml (npu_offload=$npu_offload gomemlimit=${GO_MEMLIMIT:-auto} gogc=${GO_GOGC:-default})"
+		procd_set_param command "$core_bin" -d "$RUNTIME_DIR" -f "$RUNTIME_DIR/config.yaml"
+	fi
+	if [ "$npu_offload" -eq 0 ]; then
+		procd_append_param env MIHOMO_NO_HW_SEC=1 SINGBOX_NO_HW_SEC=1 PRISM_NO_HW_SEC=1
+	fi
+	[ -n "$GO_MEMLIMIT" ] && procd_append_param env "GOMEMLIMIT=$GO_MEMLIMIT"
+	[ -n "$GO_GOGC" ] && procd_append_param env "GOGC=$GO_GOGC"
+	procd_set_param limits nofile="65535 65535"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	mkdir -p "$RUNTIME_DIR"
+	(
+		exec 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null >/dev/null 2>&1
+		if ( exec 1000>&- ); then
+			exec 1000>&-
+			exec "$PROG_CTL" post-up
+		elif [ -x /bin/busybox ]; then
+			exec /bin/busybox ash -c 'exec 1000>&-; exec "$@"' -- "$PROG_CTL" post-up
+		elif [ -x /bin/bash ]; then
+			exec /bin/bash -c 'exec 1000>&-; exec "$@"' -- "$PROG_CTL" post-up
+		else
+			exec "$PROG_CTL" post-up
+		fi
+	) &
+}
+
+stop_service() {
+	if [ -f "$RUNTIME_DIR/applied.state" ]; then
+		STOPPING_TUN_DEV="$(sed -n 's/^tun=//p' "$RUNTIME_DIR/applied.state" 2>/dev/null | head -n 1)"
+	fi
+	kill_stale_postup
+	"$PROG_CTL" down >/dev/null 2>&1 || true
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_stopped() {
+	wait_core_stopped
+	"$PROG_CTL" flush-mem >/dev/null 2>&1 || true
+	procd_open_service "$(basename "${basescript:-$initscript}")" "$initscript"
+	service_triggers
+	procd_close_service
+}
+
+service_triggers() {
+	procd_add_reload_trigger "prism"
+}

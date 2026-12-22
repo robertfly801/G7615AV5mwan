@@ -1,0 +1,10 @@
+#!/bin/sh
+# Mesh edition of this firmware for zmesh (91-zmesh-edition applies it once):
+#   full = zmesh controller on, lite = zero-touch agent (zmeshd off,
+#   zmesh-agent resident). Must sort before 91-zmesh-edition.
+[ -f /etc/config/zmesh ] || exit 0
+[ -n "$(uci -q get zmesh.global.edition)" ] && exit 0
+uci -q get zmesh.global >/dev/null || uci -q set zmesh.global=zmesh
+uci -q set zmesh.global.edition='full'
+uci -q commit zmesh
+exit 0

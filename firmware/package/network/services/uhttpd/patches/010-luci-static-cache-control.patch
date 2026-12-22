@@ -1,0 +1,16 @@
+--- a/file.c
++++ b/file.c
+@@ -646,6 +646,13 @@ static void uh_file_data(struct client *
+ 	/* write status */
+ 	uh_file_response_200(cl, &pi->stat);
+ 
++	if (pi->name && !strncmp(pi->name, "/luci-static/", 13)) {
++		if (pi->query && strstr(pi->query, "v="))
++			ustream_printf(cl->us, "Cache-Control: public, max-age=86400\r\n");
++		else
++			ustream_printf(cl->us, "Cache-Control: public, max-age=300\r\n");
++	}
++
+ 	ustream_printf(cl->us, "Content-Type: %s\r\n",
+ 			   uh_file_mime_lookup(pi->phys));
+ 

@@ -1,0 +1,58 @@
+#!/bin/sh
+# Non-destructive FlowProxy v2.0.0 migration: preserves user settings and rules
+# while populating NPU offload, IPv6 dual-stack, device filter, and AdBlock defaults.
+
+uci -q delete flowproxy.global.seddr_enable >/dev/null 2>&1 || true
+
+for item in \
+	ipv6_mode:bypass \
+	lan_filter_mode:all \
+	dport_mode:all \
+	npu_offload_assist:1 \
+	ct_fastpath:auto \
+	tcp_mss_clamp:1 \
+	quic_drop_enabled:0 \
+	dns_hijack_enabled:0 \
+	adblock_enabled:0 \
+	adblock_response:nxdomain \
+	adblock_auto_update:1 \
+	adblock_update_interval:72
+do
+	key="${item%:*}"
+	val="${item#*:}"
+	uci -q get "flowproxy.global.$key" >/dev/null || uci set "flowproxy.global.$key=$val"
+done
+
+if ! uci -q get flowproxy.global.adblock_urls >/dev/null; then
+	uci add_list flowproxy.global.adblock_urls='https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-domains.txt'
+fi
+
+ensure_nftset() {
+	local sec="$1" stype="$2" autogen="${3:-}"
+	if ! uci -q get "flowproxy.$sec" >/dev/null; then
+		uci set "flowproxy.$sec=nftset"
+		uci set "flowproxy.$sec.enabled=1"
+		uci set "flowproxy.$sec.type=$stype"
+		[ -z "$autogen" ] || uci set "flowproxy.$sec.auto_generate=$autogen"
+	fi
+}
+
+ensure_nftset no_proxy_src_ip_v6 ipv6_addr
+ensure_nftset no_proxy_dst_ip_v6 ipv6_addr
+ensure_nftset proxy_src_mac ether_addr
+ensure_nftset proxy_src_ip_v4 ipv4_addr
+ensure_nftset proxy_src_ip_v6 ipv6_addr
+ensure_nftset private_dst_ip_v6 ipv6_addr 1
+
+if ! uci -q get flowproxy.chnroute_dst_ip_v6 >/dev/null; then
+	uci set flowproxy.chnroute_dst_ip_v6='nftset'
+	uci set flowproxy.chnroute_dst_ip_v6.enabled='1'
+	uci set flowproxy.chnroute_dst_ip_v6.type='ipv6_addr'
+	uci set flowproxy.chnroute_dst_ip_v6.file_path='/etc/flowproxy/chnroute6.txt'
+	uci set flowproxy.chnroute_dst_ip_v6.download_url='https://raw.githubusercontent.com/mayaxcn/china-ip-list/master/chnroute_v6.txt'
+	uci set flowproxy.chnroute_dst_ip_v6.auto_update='1'
+	uci set flowproxy.chnroute_dst_ip_v6.update_interval='168'
+fi
+
+uci commit flowproxy
+exit 0

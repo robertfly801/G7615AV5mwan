@@ -1,0 +1,16 @@
+#!/bin/sh
+# Full edition = FTTR master: switch the mini-OLT on the FTTR port on, so that
+# slaves register without any setup. Done once; turning it off later in LuCI
+# survives sysupgrade.
+
+if [ -f /etc/config/zte_fttr ] && [ "$(uci -q get zte_fttr.global.edition_default)" != 1 ]; then
+	uci -q batch <<-'EOI'
+		set zte_fttr.global.enabled='1'
+		set zte_fttr.global.edition_default='1'
+		commit zte_fttr
+	EOI
+fi
+
+# Mesh controller default: 80-zwrt-zmesh-edition + 91-zmesh-edition (zmesh)
+
+exit 0

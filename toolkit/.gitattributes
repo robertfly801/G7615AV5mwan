@@ -1,0 +1,14 @@
+# Windows batch launchers MUST have CRLF line endings: cmd.exe misparses LF-only
+# .bat files (broken lines / labels), which shows up as "'...' 不是内部或外部命令".
+# This also applies to GitHub "Download ZIP" archives.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Shell scripts, rootfs overlay files, and Linux checksum/manifest files must stay LF.
+*.sh text eol=lf
+files/** text eol=lf
+files-full/** text eol=lf
+files-lite/** text eol=lf
+*.nft text eol=lf
+*.manifest text eol=lf
+sha256sums text eol=lf

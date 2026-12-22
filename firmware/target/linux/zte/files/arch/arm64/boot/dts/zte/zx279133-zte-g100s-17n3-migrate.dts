@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/*
+ * RAM transit / recovery initramfs DTS for ZTE ZXEN G100S/G100P-17N3 (512M)
+ * (16 MiB kernel @ 0x1c00000 + 464 MiB ubi @ 0x2c00000).
+ *
+ * Ported from the Heroicus ZWRT-G100S-17N3 fork (v1.2.3 / v1.4.4,
+ * GPL-2.0-only). Drops `compatible = "linux,ubi"` from the ubi partition so
+ * Linux never auto-attaches a stock or damaged UBI area when booted from RAM.
+ *
+ * The transit is the one place that writes the U-Boot env (bootcmd=run
+ * zwrt_load_k zwrt_boot at migration, bootcmd=zxboot on --abort or a stock
+ * restore, all through zwrt-nandblk env-write), so u-boot-env is writable
+ * here while the flash firmware keeps it read-only.
+ */
+#include "zx279133-zte-g100s-17n3.dts"
+
+&g100s_ubi_part {
+	/delete-property/ compatible;
+};
+
+&g100s_env_part {
+	/delete-property/ read-only;
+};
+
+/*
+ * No hardware Wi-Fi forwarding in the transit: it carries no Wi-Fi driver,
+ * so WOE stays off and its 64 MiB no-map DDR buffer is given back. With
+ * woe disabled the driver also ignores zte,woe-rx-connac3 on nppt.
+ */
+&woe {
+	/delete-property/ memory-region;
+	status = "disabled";
+};
+
+/delete-node/ &woe_ddr_reserved;

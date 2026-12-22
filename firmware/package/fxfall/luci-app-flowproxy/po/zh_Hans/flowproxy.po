@@ -1,0 +1,871 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh_Hans\n"
+
+msgid "FlowProxy"
+msgstr "FlowProxy"
+
+msgid "Configuration import failed."
+msgstr "导入配置失败。"
+
+msgid "Import is still running. Check the service status before retrying."
+msgstr "导入仍在进行，请检查服务状态后再重试。"
+
+msgid "Update timed out; existing rules remain active."
+msgstr "后台更新等待超时；现有规则仍保持正常生效。"
+
+msgid "Confirmation"
+msgstr "确认操作"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Confirm"
+msgstr "确认"
+
+msgid "(no content / table not loaded)"
+msgstr "(无内容 / 列表未加载)"
+
+msgid "Downloading, validating and reloading rules..."
+msgstr "正在下载、校验并热重载规则……"
+
+msgid "Updating Rules"
+msgstr "正在更新规则"
+
+msgid "Failed to start background update."
+msgstr "无法启动后台更新任务。"
+
+msgid "Updated and hot-reloaded successfully (%d active rules)."
+msgstr "规则已更新并热重载生效（共 %d 条有效规则）。"
+
+msgid "Download or validation failed; existing rules preserved."
+msgstr "下载或校验失败；已保留现有有效规则。"
+
+msgid "Error: %s"
+msgstr "错误: %s"
+
+msgid "Pick LAN Devices"
+msgstr "选择局域网在线设备"
+
+msgid "Scanning DHCP leases, ARP and IPv6 neighbor tables..."
+msgstr "正在扫描 DHCP 租约、ARP 与 IPv6 邻居表……"
+
+msgid "Direct Bypass MAC List (@no_proxy_src_mac)"
+msgstr "直连豁免设备 MAC 名单 (@no_proxy_src_mac)"
+
+msgid "Proxy Whitelist MAC List (@proxy_src_mac)"
+msgstr "仅代理设备 MAC 白名单 (@proxy_src_mac)"
+
+msgid "Direct Bypass IPv4 List (@no_proxy_src_ip_v4)"
+msgstr "直连豁免源 IPv4 名单 (@no_proxy_src_ip_v4)"
+
+msgid "Proxy Whitelist IPv4 List (@proxy_src_ip_v4)"
+msgstr "仅代理源 IPv4 白名单 (@proxy_src_ip_v4)"
+
+msgid "Target list:"
+msgstr "导入目标名单："
+
+msgid "No active LAN hosts found in DHCP or neighbor tables."
+msgstr "当前在 DHCP 租约或邻居表中未发现活跃局域网设备。"
+
+msgid "Hostname"
+msgstr "主机名"
+
+msgid "Added %d device entries to @%s. Click \"Save & Apply\" to activate."
+msgstr "已添加 %d 条设备记录到 @%s，请点击“保存并应用”生效。"
+
+msgid "Add Selected"
+msgstr "导入所选设备"
+
+msgid "Whitelisted"
+msgstr "已加白"
+
+msgid "Whitelist"
+msgstr "放行"
+
+msgid "Recent Blocked Domains"
+msgstr "最近拦截域名"
+
+msgid "Time"
+msgstr "时间"
+
+msgid "Domain"
+msgstr "域名"
+
+msgid "Action"
+msgstr "动作"
+
+msgid "No blocked domains recorded yet."
+msgstr "暂无拦截记录。"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "degraded (direct fallback)"
+msgstr "已降级 (回退直连状态)"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "running"
+msgstr "运行中"
+
+msgid "stopped"
+msgstr "已停止"
+
+msgid "NPU Ready (%d flows)"
+msgstr "NPU 就绪（%d 条流）"
+
+msgid "NPU Initializing"
+msgstr "NPU 初始化中"
+
+msgid "fw4 Offload On"
+msgstr "fw4 卸载已启用"
+
+msgid "fw4 Offload Off"
+msgstr "fw4 卸载未启用"
+
+msgid "Enable HW Offload"
+msgstr "开启硬件卸载"
+
+msgid "Software Fastpath"
+msgstr "软件加速"
+
+msgid "Prism is also active — disable one to avoid conflicts"
+msgstr "检测到 Prism 同时运行，请停用其中一个以免冲突"
+
+msgid "not enabled"
+msgstr "未启用"
+
+msgid "running - degraded direct fallback"
+msgstr "运行中 - 已降级直连"
+
+msgid "not running"
+msgstr "未运行"
+
+msgid "paused (direct fallback)"
+msgstr "已暂停 (直连回退中)"
+
+msgid "Router DNS bridge"
+msgstr "路由器 DNS 分流"
+
+msgid "AdBlock: %d blocked"
+msgstr "去广告已拦截：%d"
+
+msgid "AAAA filtered: %d"
+msgstr "AAAA 已过滤：%d"
+
+msgid "system default DNS"
+msgstr "系统默认 DNS"
+
+msgid "Apple services"
+msgstr "苹果服务"
+
+msgid "Microsoft 365 services"
+msgstr "微软 Microsoft 365 服务"
+
+msgid "Enabled"
+msgstr "已启用"
+
+msgid "Disabled"
+msgstr "已禁用"
+
+msgid "%d IPv4 / %d IPv6 ranges"
+msgstr "%d 个 IPv4 / %d 个 IPv6 网段"
+
+msgid "Last verified"
+msgstr "上次校验"
+
+msgid "Imported rules"
+msgstr "导入的规则"
+
+msgid "Bundled rules"
+msgstr "内置规则"
+
+msgid "Update failed; keeping the last valid rules"
+msgstr "更新失败，继续使用上次有效规则"
+
+msgid "(%d lines)"
+msgstr "(%d 行)"
+
+msgid "(not downloaded yet)"
+msgstr "（尚未下载）"
+
+msgid "%d %s ranges"
+msgstr "%d 个 %s 网段"
+
+msgid "Last updated"
+msgstr "上次更新"
+
+msgid "Running (%d IPv4 / %d IPv6 cached)"
+msgstr "运行中（已缓存 %d 条 IPv4 / %d 条 IPv6）"
+
+msgid "Inactive"
+msgstr "未启用"
+
+msgid "CPU RAM"
+msgstr "CPU 内存"
+
+msgid "Not compiled"
+msgstr "未编译"
+
+msgid "%d rules / %d allowed (%s)"
+msgstr "%d 条拦截 / %d 条放行（%s）"
+
+msgid "Blocked: %d / %d"
+msgstr "已拦截：%d / %d"
+
+msgid "Updated"
+msgstr "更新时间"
+
+msgid "Recent Blocked"
+msgstr "最近拦截"
+
+msgid "Healthy"
+msgstr "检测正常"
+
+msgid "Stopped"
+msgstr "已停止"
+
+msgid "Fallback disabled"
+msgstr "未启用故障切换"
+
+msgid "Proxy probe failing..."
+msgstr "旁路由探测失败，等待确认"
+
+msgid "Internet probe failing..."
+msgstr "节点连通性探测失败，等待确认"
+
+msgid "Proxy offline (direct fallback)"
+msgstr "旁路由离线，已切回直连"
+
+msgid "Proxy internet down (direct fallback)"
+msgstr "节点断网，已切回直连"
+
+msgid "Proxy offline (fallback disabled)"
+msgstr "旁路由离线（未启用切换）"
+
+msgid "Waiting for health checks"
+msgstr "等待健康检测"
+
+msgid "no logs available"
+msgstr "暂无日志内容"
+
+msgid "Restarting Service"
+msgstr "正在重启服务"
+
+msgid "Restarting FlowProxy service..."
+msgstr "正在重启 FlowProxy 服务..."
+
+msgid "FlowProxy service restarted successfully."
+msgstr "FlowProxy 服务重启成功。"
+
+msgid "Failed to restart FlowProxy service."
+msgstr "重启 FlowProxy 服务失败。"
+
+msgid "RPC error: %s"
+msgstr "RPC 错误: %s"
+
+msgid "Configuration export failed."
+msgstr "导出配置失败。"
+
+msgid "Import and apply"
+msgstr "导入并应用"
+
+msgid "Choose a FlowProxy JSON backup smaller than 2 MiB."
+msgstr "请选择小于 2 MiB 的 FlowProxy JSON 备份文件。"
+
+msgid "Unsupported FlowProxy backup format/version."
+msgstr "不支持此 FlowProxy 备份格式或版本。"
+
+msgid "Validating and applying configuration..."
+msgstr "正在校验并应用配置……"
+
+msgid "Uploading configuration: %d%%"
+msgstr "正在上传配置：%d%%"
+
+msgid "Configuration imported and applied successfully."
+msgstr "配置已导入并成功应用。"
+
+msgid "Unable to read the backup file."
+msgstr "无法读取备份文件。"
+
+msgid "Import configuration"
+msgstr "导入配置"
+
+msgid "Replaces all saved settings, rules, and lists. Changes are validated before applying."
+msgstr "将覆盖当前所有配置、规则与列表；应用失败会自动回滚。"
+
+msgid "Transparent sidecar gateway routing with DNS diversion and AdBlock. Direct traffic uses NPU hardware offload; DNS and AdBlock run on CPU."
+msgstr "旁路由透明分流插件，支持规则分流、DNS 转发与内存去广告（直连走 NPU 硬件卸载，DNS 与去广告由 CPU 处理）。"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Pre-routing"
+msgstr "前置分流"
+
+msgid "Rules"
+msgstr "规则"
+
+msgid "Lists"
+msgstr "名单"
+
+msgid "AdBlock"
+msgstr "去广告"
+
+msgid "Advanced"
+msgstr "高级"
+
+msgid "Preview"
+msgstr "预览"
+
+msgid "Logs"
+msgstr "日志"
+
+msgid "Current Status"
+msgstr "当前状态"
+
+msgid "checking..."
+msgstr "检测中..."
+
+msgid "Hardware Offload"
+msgstr "硬件卸载"
+
+msgid "DNS & AdBlock"
+msgstr "DNS 与去广告"
+
+msgid "Watchdog Status"
+msgstr "监控状态"
+
+msgid "Enable FlowProxy"
+msgstr "启用 FlowProxy"
+
+msgid "Force upstream DNS to proxy server"
+msgstr "强制上游 DNS 为代理服务器"
+
+msgid "Proxy server IPv4 address"
+msgstr "旁路网关 IPv4 地址"
+
+msgid "Proxy server DNS port"
+msgstr "代理服务器 DNS 端口"
+
+msgid "Proxy server interface"
+msgstr "代理服务器所在接口"
+
+msgid "Auto detect"
+msgstr "自动检测"
+
+msgid "IPv6 mode"
+msgstr "IPv6 策略"
+
+msgid "Native IPv6 Direct (default)"
+msgstr "IPv6 直连（默认，走 NPU 卸载）"
+
+msgid "Smart Dual-Stack (CN IPv6 direct, filter proxy AAAA)"
+msgstr "智能双栈（国内 IPv6 直连，过滤代理域名 AAAA）"
+
+msgid "Full Dual-Stack (divert IPv4 + IPv6)"
+msgstr "双栈分流（IPv4 与 IPv6 均走旁路由）"
+
+msgid "Smart Dual-Stack keeps domestic IPv6 direct while preventing IPv6 leaks on IPv4-only gateways."
+msgstr "保留国内 IPv6 直连，防止仅支持 IPv4 的旁路由发生 IPv6 泄漏。"
+
+msgid "Proxy server IPv6 address"
+msgstr "旁路网关 IPv6 地址"
+
+msgid "Prefer a link-local (fe80::) or ULA (fd00::) address so WAN prefix changes do not break routing."
+msgstr "建议填写链路本地（fe80::）或 ULA（fd00::）地址，避免宽带前缀变动导致失效。"
+
+msgid "LAN device mode"
+msgstr "局域网设备模式"
+
+msgid "All devices (except bypass list)"
+msgstr "全局（除直连列表外全部代理）"
+
+msgid "Blacklist (listed devices bypass)"
+msgstr "黑名单（列表内设备直连）"
+
+msgid "Whitelist (only listed devices proxy)"
+msgstr "白名单（仅列表内设备代理）"
+
+msgid "Quick device selector"
+msgstr "局域网设备快捷导入"
+
+msgid "Pick from online LAN devices..."
+msgstr "从在线局域网设备中勾选……"
+
+msgid "Destination ports"
+msgstr "目标端口"
+
+msgid "All TCP & UDP ports"
+msgstr "全部 TCP 与 UDP 端口"
+
+msgid "Web ports only (80, 443, 8080, 8443)"
+msgstr "仅常用网页端口（80, 443, 8080, 8443）"
+
+msgid "Custom ports"
+msgstr "自定义端口"
+
+msgid "Custom proxied ports"
+msgstr "自定义代理端口列表"
+
+msgid "Block proxied QUIC (UDP/443)"
+msgstr "阻断代理流 QUIC (UDP/443)"
+
+msgid "Drops proxied UDP/443 so browsers fall back to TCP/443; direct traffic is unaffected."
+msgstr "仅拦截走代理的 UDP/443，让浏览器回退 TCP；直连流量不受影响。"
+
+msgid "Hijack LAN DNS (port 53)"
+msgstr "劫持局域网 53 端口 DNS"
+
+msgid "Redirects LAN port 53 queries to router DNS (exempts the proxy gateway)."
+msgstr "将局域网 53 端口 DNS 请求重定向到本机（自动放行旁路由自身）。"
+
+msgid "Enter a domain name without a URL scheme, path or port."
+msgstr "请输入域名，不要包含 http://、路径或端口。"
+
+msgid "Use letters, digits, dots, underscores or hyphens."
+msgstr "仅支持字母、数字、点、下划线和连字符。"
+
+msgid "Use up to five HTTPS probe URLs without credentials or whitespace."
+msgstr "最多填写五个不含账号密码或空白字符的 HTTPS 检测地址。"
+
+msgid "Invalid AdBlock subscription URL."
+msgstr "无效的去广告规则订阅 URL。"
+
+msgid "Invalid HTTP/HTTPS download URL."
+msgstr "无效的 HTTP/HTTPS 下载 URL。"
+
+msgid "Routing Table IDs 0, 253, 254, and 255 are reserved by Linux kernel."
+msgstr "路由表 ID 0、253、254、255 为 Linux 内核保留表号，不可使用。"
+
+msgid "Proxy server IPv4 address is required when FlowProxy is enabled."
+msgstr "启用 FlowProxy 时必须填写旁路网关 IPv4 地址。"
+
+msgid "The proxy server IP address cannot be a loopback or router local IP address."
+msgstr "代理服务器 IP 地址不能为本地回环（127.x.x.x）或路由器自身的接口 IP 地址。"
+
+msgid "The proxy server IP address must be within a local interface subnet (%s)."
+msgstr "代理服务器 IP 地址必须在本地网络接口的子网网段之内 (%s)。"
+
+msgid "The proxy server IP address must be within the subnet of the selected interface (%s)."
+msgstr "代理服务器 IP 地址必须在所选网络接口的子网网段之内 (%s)。"
+
+msgid "A valid non-loopback proxy server IPv6 address is required in IPv6 divert mode."
+msgstr "开启 IPv6 双栈分流模式时，必须填写有效的非回环旁路网关 IPv6 地址。"
+
+msgid "GitHub mirror"
+msgstr "GitHub 镜像加速"
+
+msgid "Prefix for github.com and raw.githubusercontent.com rule downloads."
+msgstr "用于加速 GitHub 规则列表下载，留空则直连。"
+
+msgid "Direct (disabled)"
+msgstr "直连（禁用）"
+
+msgid "Direct Apple IPs"
+msgstr "Apple IP 直连"
+
+msgid "Bypass proxy for Apple IPv4/IPv6 ranges."
+msgstr "Apple 服务 IPv4/IPv6 网段直接走本地出口。"
+
+msgid "Custom Apple IP URL"
+msgstr "自定义 Apple IP 列表"
+
+msgid "Leave empty for default"
+msgstr "留空使用默认源"
+
+msgid "Supports Clash .list or plain CIDR format."
+msgstr "支持 Clash .list 或纯 CIDR 文本。"
+
+msgid "Direct Microsoft 365 IPs"
+msgstr "Microsoft 365 IP 直连"
+
+msgid "Bypass proxy for Microsoft 365 global and China ranges."
+msgstr "Microsoft 365 全球及中国区网段直接走本地出口。"
+
+msgid "Custom Microsoft 365 IP URL"
+msgstr "自定义 Microsoft 365 列表"
+
+msgid "Leave empty for official endpoint"
+msgstr "留空使用微软官方接口"
+
+msgid "Supports Microsoft JSON, Clash .list, or plain CIDR."
+msgstr "支持微软 JSON、Clash .list 或纯 CIDR 文本。"
+
+msgid "Service IP rules"
+msgstr "服务 IP 规则状态"
+
+msgid "Update service IP rules"
+msgstr "更新服务 IP 规则"
+
+msgid "Update now"
+msgstr "立即更新"
+
+msgid "Updating Apple / Microsoft 365 IP ranges..."
+msgstr "正在更新 Apple / Microsoft 365 IP 列表..."
+
+msgid "Direct domains"
+msgstr "域名直连"
+
+msgid "Resolve matching domains locally and route their IPs directly."
+msgstr "匹配的域名走本地 DNS 解析并将结果 IP 加入直连。"
+
+msgid "Domain suffix"
+msgstr "域名后缀"
+
+msgid "Matches the domain and all its subdomains."
+msgstr "匹配该域名及其全部子域名。"
+
+msgid "Domain keyword"
+msgstr "域名关键字"
+
+msgid "Direct domain DNS server"
+msgstr "域名直连 DNS 服务器"
+
+msgid "Direct domain status"
+msgstr "域名直连状态"
+
+msgid "Quick add:"
+msgstr "快速添加预设："
+
+msgid "Master switch updated."
+msgstr "总开关状态已更新。"
+
+msgid "Enable protocol"
+msgstr "启用该协议"
+
+msgid "Add rule"
+msgstr "添加规则"
+
+msgid "Reset Rule Templates"
+msgstr "重置规则模板"
+
+msgid "Delete all current %s rules and restore defaults?"
+msgstr "将清空当前所有 %s 规则并恢复默认模板，确定吗？"
+
+msgid "Reset %s Rules"
+msgstr "重置 %s 规则"
+
+msgid "Match Type"
+msgstr "匹配类型"
+
+msgid "Match Value"
+msgstr "匹配值"
+
+msgid "Expecting: %s"
+msgstr "期望值: %s"
+
+msgid "Unsafe characters in match expression"
+msgstr "匹配表达式中包含不安全字符"
+
+msgid "Set type mismatch: expected %s, got %s"
+msgstr "集合类型不匹配: 期望 %s, 实际为 %s"
+
+msgid "Invalid IPv4 address or CIDR"
+msgstr "无效的 IPv4 地址或 CIDR"
+
+msgid "Invalid IPv6 address or CIDR"
+msgstr "无效的 IPv6 地址或 CIDR"
+
+msgid "Invalid MAC address"
+msgstr "无效的 MAC 地址"
+
+msgid "Invalid port or range"
+msgstr "无效的端口或端口范围"
+
+msgid "Counter"
+msgstr "计数器"
+
+msgid "TCP Matching Rules"
+msgstr "TCP 匹配规则列表"
+
+msgid "UDP Matching Rules"
+msgstr "UDP 匹配规则列表"
+
+msgid "Quick LAN device import"
+msgstr "局域网在线设备快捷导入"
+
+msgid "Bypass Source MAC"
+msgstr "直连源 MAC"
+
+msgid "Proxy Source MAC"
+msgstr "代理源 MAC"
+
+msgid "Bypass Source IPv4"
+msgstr "直连源 IPv4"
+
+msgid "Proxy Source IPv4"
+msgstr "代理源 IPv4"
+
+msgid "Bypass Dest IPv4"
+msgstr "直连目标 IPv4"
+
+msgid "Bypass Source IPv6"
+msgstr "直连源 IPv6"
+
+msgid "Proxy Source IPv6"
+msgstr "代理源 IPv6"
+
+msgid "Bypass Dest IPv6"
+msgstr "直连目标 IPv6"
+
+msgid "Bypass TCP Ports"
+msgstr "直连 TCP 端口"
+
+msgid "Bypass UDP Ports"
+msgstr "直连 UDP 端口"
+
+msgid "Elements"
+msgstr "元素列表"
+
+msgid "Private IPv4"
+msgstr "私有 IPv4 网段"
+
+msgid "Private IPv6"
+msgstr "私有 IPv6 网段"
+
+msgid "Auto-generate"
+msgstr "自动生成"
+
+msgid "File Path"
+msgstr "文件路径"
+
+msgid "Download URL"
+msgstr "下载地址"
+
+msgid "Scheduled update"
+msgstr "定时更新"
+
+msgid "Periodically download, validate, and hot-reload the list."
+msgstr "定时下载校验并热重载，不中断现有连接。"
+
+msgid "Update interval"
+msgstr "自动更新周期"
+
+msgid "Daily (every 24 hours)"
+msgstr "每日（每 24 小时）"
+
+msgid "Every 3 days (72 hours)"
+msgstr "每 3 天（72 小时）"
+
+msgid "Weekly (every 7 days)"
+msgstr "每周（每 7 天）"
+
+msgid "Monthly (every 30 days)"
+msgstr "每月（每 30 天）"
+
+msgid "List status"
+msgstr "列表状态"
+
+msgid "Update list"
+msgstr "更新列表"
+
+msgid "Please set download_url first"
+msgstr "请先设置下载 URL"
+
+msgid "Updating @%s..."
+msgstr "正在更新 @%s..."
+
+msgid "China IPv4"
+msgstr "国内 IPv4 列表"
+
+msgid "China IPv6"
+msgstr "国内 IPv6 列表"
+
+msgid "Custom nftables sets"
+msgstr "自定义 nftables 集合"
+
+msgid "Element Type"
+msgstr "元素类型"
+
+msgid "Online sync"
+msgstr "在线同步"
+
+msgid "Please set both File Path and Download URL first."
+msgstr "请先填写文件路径与下载地址。"
+
+msgid "AdBlock Status"
+msgstr "去广告状态"
+
+msgid "Enable DNS AdBlock"
+msgstr "启用 DNS 去广告"
+
+msgid "Blocks ad domains and CNAME trackers in CPU RAM (does not use NPU)."
+msgstr "在 CPU 内存中拦截广告域名及 CNAME 伪装追踪，不占用 NPU 流表。"
+
+msgid "Block response"
+msgstr "拦截响应"
+
+msgid "NXDOMAIN (recommended)"
+msgstr "NXDOMAIN（推荐）"
+
+msgid "Zero IP (0.0.0.0 / ::)"
+msgstr "空地址（0.0.0.0 / ::）"
+
+msgid "Subscription URLs"
+msgstr "规则订阅地址"
+
+msgid "Supports AdGuard/ABP, hosts, dnsmasq, and plain domain lists."
+msgstr "支持 AdGuard/ABP、hosts、dnsmasq 及纯域名格式。"
+
+msgid "Blocked domains"
+msgstr "自定义拦截域名"
+
+msgid "Whitelist domains"
+msgstr "自定义放行域名"
+
+msgid "Always allowed (including subdomains), overriding subscriptions."
+msgstr "优先放行该域名及子域名，覆盖订阅规则。"
+
+msgid "Update rules"
+msgstr "更新规则"
+
+msgid "Updating and compiling AdBlock rules..."
+msgstr "正在下载并编译去广告规则..."
+
+msgid "Test domain"
+msgstr "测试域名"
+
+msgid "Invalid domain"
+msgstr "域名格式无效"
+
+msgid "BLOCKED (rule: %s · %s)"
+msgstr "已拦截（命中规则：%s · %s）"
+
+msgid "WHITELISTED (rule: %s)"
+msgstr "白名单放行（命中规则：%s）"
+
+msgid "PASS (not blocked)"
+msgstr "正常放行（未命中拦截规则）"
+
+msgid "Test"
+msgstr "测试"
+
+msgid "Auto-enable NPU offload"
+msgstr "自动启用 NPU 硬件卸载"
+
+msgid "Enables fw4 hardware flow offload when ZTE NPU is available."
+msgstr "检测到中兴 NPU 就绪时自动开启 fw4 硬件流表卸载。"
+
+msgid "Conntrack fastpath"
+msgstr "连接跟踪加速"
+
+msgid "Auto (recommended)"
+msgstr "自动（推荐）"
+
+msgid "Always on"
+msgstr "始终开启"
+
+msgid "TCP MSS clamping"
+msgstr "TCP MSS 钳制"
+
+msgid "Prevents MTU issues over PPPoE or tunnel links."
+msgstr "避免 PPPoE 或隧道链路下的 MTU 分片问题。"
+
+msgid "Traffic Mark"
+msgstr "流量标记"
+
+msgid "Routing Table ID"
+msgstr "路由表 ID"
+
+msgid "Rule Priority"
+msgstr "策略路由优先级"
+
+msgid "Fallback when proxy is unreachable"
+msgstr "旁路由离线时自动直连"
+
+msgid "Restores direct routing and router DNS if the proxy device goes offline."
+msgstr "旁路由无响应时自动切回直连与本机 DNS。"
+
+msgid "Probe method"
+msgstr "探测方式"
+
+msgid "ARP / Ping"
+msgstr "ARP / Ping"
+
+msgid "SOCKS5 handshake"
+msgstr "SOCKS5 端口探测"
+
+msgid "Fallback when proxy internet fails"
+msgstr "节点断网时自动直连"
+
+msgid "Proxy SOCKS port"
+msgstr "代理 SOCKS 端口"
+
+msgid "Proxy internet probe URLs"
+msgstr "代理外网检测地址"
+
+msgid "Use an HTTPS URL without credentials or whitespace."
+msgstr "请输入不含账号密码或空白字符的 HTTPS 地址。"
+
+msgid "Health check interval (seconds)"
+msgstr "检测间隔（秒）"
+
+msgid "Probe timeout (seconds)"
+msgstr "单次检测超时（秒）"
+
+msgid "Consecutive failures before fallback"
+msgstr "连续失败多少次后回退"
+
+msgid "Consecutive successes before recovery"
+msgstr "连续成功多少次后恢复"
+
+msgid "Fallback status"
+msgstr "回退状态"
+
+msgid "Export configuration"
+msgstr "导出配置"
+
+msgid "Download backup"
+msgstr "下载配置备份"
+
+msgid "Download a backup of all settings, rules, and lists."
+msgstr "导出全部配置、规则与列表文件。"
+
+msgid "Choose backup and import"
+msgstr "选择备份并导入"
+
+msgid "Generated Config"
+msgstr "生成的配置"
+
+msgid "Live Runtime State"
+msgstr "实时运行状态"
+
+msgid "loading..."
+msgstr "加载中..."
+
+msgid "(failed to load)"
+msgstr "（加载失败）"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Copied"
+msgstr "已复制"
+
+msgid "Copy Config"
+msgstr "复制配置"
+
+msgid "Log Level"
+msgstr "日志级别"
+
+msgid "Log Size (KB)"
+msgstr "日志文件大小 (KB)"
+
+msgid "Max rotated log files"
+msgstr "日志保留份数"
+
+msgid "Refresh Logs"
+msgstr "刷新日志"
+
+msgid "Clear Logs"
+msgstr "清空日志"
+
+msgid "Clear logs?"
+msgstr "确定要清空日志吗？"
+
+msgid "loading logs..."
+msgstr "日志加载中..."

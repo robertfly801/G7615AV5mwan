@@ -1,0 +1,48 @@
+#!/bin/sh
+# Re-arm Prism routes, fw4 rules, and NPU direct-TUN when the TUN netdev is
+# recreated (e.g. after procd respawn), and immediately roll back dataplane
+# rules to direct internet if the TUN netdev disappears on unexpected core exit.
+
+_prism_act=""
+case "$ACTION" in
+	add) _prism_act="post-up" ;;
+	remove) _prism_act="core-down" ;;
+	*) exit 0 ;;
+esac
+
+[ -x /usr/libexec/prism/prism-ctl ] || exit 0
+[ "$(uci -q get prism.config.enabled 2>/dev/null || echo 0)" = "1" ] || exit 0
+
+_prism_tun="$(uci -q get prism.config.tun_device 2>/dev/null || echo prism0)"
+[ -n "$_prism_tun" ] || _prism_tun="prism0"
+[ "${INTERFACE:-${DEVICENAME:-}}" = "$_prism_tun" ] || exit 0
+
+(
+	exec 5>&- 6>&- 7>&- 8>&- 9>&- </dev/null >/dev/null 2>&1
+	if ( exec 1000>&- ); then
+		exec 1000>&-
+		if [ "$_prism_act" = "core-down" ]; then
+			exec /usr/libexec/prism/prism-ctl core-down hotplug-remove
+		else
+			exec /usr/libexec/prism/prism-ctl post-up
+		fi
+	elif [ -x /bin/busybox ]; then
+		if [ "$_prism_act" = "core-down" ]; then
+			exec /bin/busybox ash -c 'exec 1000>&-; exec "$@"' -- /usr/libexec/prism/prism-ctl core-down hotplug-remove
+		else
+			exec /bin/busybox ash -c 'exec 1000>&-; exec "$@"' -- /usr/libexec/prism/prism-ctl post-up
+		fi
+	elif [ -x /bin/bash ]; then
+		if [ "$_prism_act" = "core-down" ]; then
+			exec /bin/bash -c 'exec 1000>&-; exec "$@"' -- /usr/libexec/prism/prism-ctl core-down hotplug-remove
+		else
+			exec /bin/bash -c 'exec 1000>&-; exec "$@"' -- /usr/libexec/prism/prism-ctl post-up
+		fi
+	else
+		if [ "$_prism_act" = "core-down" ]; then
+			exec /usr/libexec/prism/prism-ctl core-down hotplug-remove
+		else
+			exec /usr/libexec/prism/prism-ctl post-up
+		fi
+	fi
+) &
