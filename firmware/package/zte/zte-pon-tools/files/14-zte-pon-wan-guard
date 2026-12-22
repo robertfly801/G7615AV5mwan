@@ -1,8 +1,20 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Run BEFORE 15-zx279133-wan-ports and 20-firewall on PON ONU boards:
-# - Clean stale L2-bridge ipv6='0' VLAN device sections when reused as L3 WAN.
-# - Auto-attach unzoned manual L3 PON WAN interfaces to the WAN firewall zone.
+# Run BEFORE 15-zx279133-wan-ports and 20-firewall on PON ONU boards.
+#
+# Audit N-13: this hotplug used to rewrite network/firewall config on
+# every ifup (delete network.zte_pon_v<vid> sections, add_list the
+# interface into the wan zone, reload the firewall), which could pull
+# a deliberately isolated PON interface into the wan zone. Since the
+# default wan/wan6/wan2 skeleton (94-zx279133-wan-skeleton) now puts
+# the standard interfaces in the wan zone declaratively, the guard is
+# warn-only by default: it logs what looks wrong and how to fix it,
+# and never modifies configuration.
+#
+# Opt-in: setting `option zte_pon_wan_guard 'auto'` on the interface
+# restores the old auto-attach/stale-section cleanup for that
+# interface only. Explicit `option zte_wan_role 'lan'` (audit N-12)
+# silences the warning: the interface is deliberately not a WAN.
 
 [ "${ACTION:-}" = "ifup" ] || exit 0
 [ -n "${INTERFACE:-}" ] || exit 0
@@ -53,6 +65,11 @@ case "$dev" in
 		;;
 esac
 
+role=$(uci -q get "network.${INTERFACE}.zte_wan_role" 2>/dev/null)
+[ "$role" = "lan" ] || [ "$role" = "none" ] && exit 0
+auto_fix=0
+[ "$(uci -q get "network.${INTERFACE}.zte_pon_wan_guard" 2>/dev/null)" = "auto" ] && auto_fix=1
+
 if [ -e "/sys/class/net/${dev}/brport" ]; then
 	logger -t zte-pon-wan-guard -p daemon.warn \
 		"Skip '$INTERFACE' ($dev): $dev is currently a bridge port"
@@ -82,10 +99,15 @@ if [ -n "$vid" ]; then
 	stale_sec=$(uci -q get "network.zte_pon_v${vid}" 2>/dev/null)
 	stale_ipv6=$(uci -q get "network.zte_pon_v${vid}.ipv6" 2>/dev/null)
 	if [ -n "$stale_sec" ] && [ "$stale_ipv6" = "0" ]; then
-		if uci -q delete "network.zte_pon_v${vid}"; then
-			uci -q commit network
-			logger -t zte-pon-wan-guard \
-				"Removed stale bridge device network.zte_pon_v${vid} (ipv6=0) for L3 WAN '$INTERFACE' ($dev)"
+		if [ "$auto_fix" = "1" ]; then
+			if uci -q delete "network.zte_pon_v${vid}"; then
+				uci -q commit network
+				logger -t zte-pon-wan-guard \
+					"Removed stale bridge device network.zte_pon_v${vid} (ipv6=0) for L3 WAN '$INTERFACE' ($dev) [zte_pon_wan_guard=auto]"
+			fi
+		else
+			logger -t zte-pon-wan-guard -p daemon.warn \
+				"Stale bridge device network.zte_pon_v${vid} (ipv6=0) coexists with L3 WAN '$INTERFACE' ($dev); not modifying config (set zte_pon_wan_guard=auto on the interface to auto-clean)"
 		fi
 	fi
 fi
@@ -141,6 +163,12 @@ if [ -z "$wan_zone" ]; then
 	wan_zone_name="$masq_zone_name"
 fi
 [ -n "$wan_zone" ] || exit 0
+
+if [ "$auto_fix" != "1" ]; then
+	logger -t zte-pon-wan-guard -p daemon.warn \
+		"PON WAN '$INTERFACE' ($dev, $proto) is not in any firewall zone: no masq/lan forwarding. Add it to zone '$wan_zone_name' in LuCI, set zte_pon_wan_guard=auto on the interface for auto-attach, or zte_wan_role=lan if it is deliberately isolated. Not modifying config."
+	exit 0
+fi
 
 if uci -q add_list "firewall.${wan_zone}.network=${INTERFACE}"; then
 	if [ "$INTERFACE" = "wan" ] && [ "$wan6_in_zone" = "0" ]; then

@@ -7,10 +7,12 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <syslog.h>
 #include <unistd.h>
@@ -117,7 +119,14 @@ static bool detect_dsa_topology(void)
 
 static void strip_vlan_or_link(const char *in, char *out, size_t out_sz)
 {
-	snprintf(out, out_sz, "%s", in);
+	/* Callers pass the same buffer for in/out (add_bridge_port_words,
+	 * collect_uci_network_devs). snprintf with overlapping source and
+	 * destination is undefined behaviour and empties the string with
+	 * glibc, which silently broke bridge-port collection (audit
+	 * N-12: lan1 left in br-lan was not recognised as a bridge
+	 * member). Copy only when the buffers differ. */
+	if (in != out)
+		snprintf(out, out_sz, "%s", in);
 	char *at = strchr(out, '@');
 	if (at)
 		*at = '\0';
@@ -834,6 +843,78 @@ static bool is_reserved_non_wan_net_name(const char *name)
 	return false;
 }
 
+
+/* Audit N-12: explicit WAN role declaration.
+ *
+ * Hardware WAN role used to be inferred only from firewall zones/masq,
+ * proto and bridge membership, so a mis-zoned wan2 or a lan1 left in
+ * br-lan silently never got the role, with no feedback. An interface
+ * may now declare `option zte_wan_role 'wan'|'lan'|'none'`:
+ * - 'wan'  : authoritative WAN, even if its zone is not wan/masq or
+ *            its name looks reserved. Still subject to the physical
+ *            rules (disabled/auto=0 interfaces claim nothing, bridge
+ *            members are never stolen from br-lan); when those rules
+ *            block the declared role, a syslog warning names the
+ *            reason instead of failing silently.
+ * - 'lan'/'none': authoritative non-WAN; inference (zone, PPPoE,
+ *            unzoned-L3) must not promote it.
+ * - unset/invalid: legacy inference, unchanged (invalid warns).
+ * The wan/wan2 skeleton (94-zx279133-wan-skeleton) sets 'wan'.
+ */
+static void wp_warn(const char *fmt, const char *a, const char *b)
+{
+	openlog("zx279133-wan-ports", LOG_PID, LOG_DAEMON);
+	syslog(LOG_WARNING, fmt, a, b);
+	closelog();
+}
+
+static void collect_explicit_roles(const struct zc_uci_doc *net_doc,
+				   const struct str_set *uci_br_ports,
+				   struct str_set *explicit_wan,
+				   struct str_set *explicit_non_wan)
+{
+	if (!net_doc)
+		return;
+	for (const struct zc_uci_sec *s = net_doc->secs; s; s = s->next) {
+		const char *role, *dev;
+		char dbase[32];
+
+		if (!s->type || strcmp(s->type, "interface") != 0 ||
+		    !s->name || !*s->name)
+			continue;
+		role = zc_uci_get(s, "zte_wan_role", "");
+		if (!*role)
+			continue;
+		if (strcmp(role, "lan") == 0 || strcmp(role, "none") == 0) {
+			set_add(explicit_non_wan, s->name);
+			if (strcmp(zc_uci_get(s, "proto", ""), "pppoe") == 0)
+				wp_warn("interface %s declares zte_wan_role=%s but is PPPoE: "
+					"NPU PPPoE egress needs the WAN role, traffic stays on CPU",
+					s->name, role);
+			continue;
+		}
+		if (strcmp(role, "wan") != 0) {
+			wp_warn("interface %s has invalid zte_wan_role=%s (want wan|lan|none); "
+				"falling back to inference", s->name, role);
+			continue;
+		}
+		set_add(explicit_wan, s->name);
+		if (zc_uci_get_bool(s, "disabled", false) ||
+		    !zc_uci_get_bool(s, "auto", true))
+			wp_warn("interface %s declares zte_wan_role=wan but is disabled/auto=0: "
+				"no hardware WAN role until enabled", s->name, "");
+		dev = zc_uci_get(s, "device", "");
+		if (!*dev)
+			dev = zc_uci_get(s, "ifname", "");
+		strip_vlan_or_link(dev, dbase, sizeof(dbase));
+		if (*dbase && strcmp(dbase, "pon") != 0 && uci_br_ports &&
+		    set_contains(uci_br_ports, dbase))
+			wp_warn("interface %s declares zte_wan_role=wan but device %s is still "
+				"a br-lan bridge port: remove it from br-lan ports to get the WAN role",
+				s->name, dbase);
+	}
+}
+
 /*
  * A PPPoE client interface is an uplink whatever its firewall zone, name or
  * defaultroute say. Its Ethernet port must be in the WAN role: the NPU adds
@@ -843,6 +924,7 @@ static bool is_reserved_non_wan_net_name(const char *name)
  * resolve_phys_ports_recursive(), so br-lan never loses a port here.
  */
 static void collect_pppoe_nets(const struct zc_uci_doc *net_doc,
+			       const struct str_set *explicit_non_wan,
 			       struct str_set *wan_nets)
 {
 	if (!net_doc)
@@ -854,12 +936,15 @@ static void collect_pppoe_nets(const struct zc_uci_doc *net_doc,
 		if (strcmp(zc_uci_get(s, "proto", ""), "pppoe") != 0 ||
 		    zc_uci_get_bool(s, "disabled", false))
 			continue;
+		if (explicit_non_wan && set_contains(explicit_non_wan, s->name))
+			continue;
 		set_add(wan_nets, s->name);
 	}
 }
 
 static void collect_unzoned_l3_wan_nets(const struct zc_uci_doc *net_doc,
 					const struct str_set *zoned_non_wan_nets,
+					const struct str_set *explicit_non_wan,
 					struct str_set *wan_nets)
 {
 	if (!net_doc)
@@ -872,6 +957,8 @@ static void collect_unzoned_l3_wan_nets(const struct zc_uci_doc *net_doc,
 		if (!s->name || !*s->name ||
 		    is_reserved_non_wan_net_name(s->name) ||
 		    set_contains(wan_nets, s->name) ||
+		    (explicit_non_wan &&
+		     set_contains(explicit_non_wan, s->name)) ||
 		    (zoned_non_wan_nets &&
 		     set_contains(zoned_non_wan_nets, s->name)))
 			continue;
@@ -900,6 +987,8 @@ void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out)
 	struct str_set cand_devs = { .count = 0 };
 	struct str_set uci_br_ports = { .count = 0 };
 	struct str_set phys_ports = { .count = 0 };
+	struct str_set explicit_wan = { .count = 0 };
+	struct str_set explicit_non_wan = { .count = 0 };
 	bool is_dsa = detect_dsa_topology();
 	bool have_net_doc = false;
 
@@ -938,9 +1027,24 @@ void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out)
 	if (zc_uci_load("/etc/config/network", &net_doc) == 0) {
 		have_net_doc = true;
 		collect_uci_bridge_ports(&net_doc, &uci_br_ports);
+		collect_explicit_roles(&net_doc, &uci_br_ports,
+				       &explicit_wan, &explicit_non_wan);
 		collect_unzoned_l3_wan_nets(&net_doc, &zoned_non_wan_nets,
-					    &wan_nets);
-		collect_pppoe_nets(&net_doc, &wan_nets);
+					    &explicit_non_wan, &wan_nets);
+		collect_pppoe_nets(&net_doc, &explicit_non_wan, &wan_nets);
+		/* Explicit declaration wins over zone inference both ways. */
+		for (size_t i = 0; i < wan_nets.count;) {
+			if (!set_contains(&explicit_non_wan, wan_nets.items[i])) {
+				i++;
+				continue;
+			}
+			for (size_t j = i + 1; j < wan_nets.count; j++)
+				memcpy(wan_nets.items[j - 1], wan_nets.items[j],
+				       sizeof(wan_nets.items[0]));
+			wan_nets.count--;
+		}
+		for (size_t i = 0; i < explicit_wan.count; i++)
+			set_add(&wan_nets, explicit_wan.items[i]);
 		for (size_t i = 0; i < wan_nets.count; i++)
 			collect_uci_network_devs(&net_doc, wan_nets.items[i], &cand_devs);
 	}
@@ -962,6 +1066,27 @@ void zc_collect_wan_phys_ports(struct zte_npu_wan_ports_req *req_out)
 	    path_exists_rel("/sys/class/net/pon") &&
 	    !path_exists_rel("/sys/class/net/pon/brport")) {
 		bool want_pon = have_net_doc && has_active_l3_pon_wan(&net_doc);
+
+		/* An explicit zte_wan_role=lan/none on the PON interface
+		 * (audit N-12) overrides this fallback too. */
+		if (want_pon) {
+			for (const struct zc_uci_sec *s = net_doc.secs; s;
+			     s = s->next) {
+				const char *dev;
+
+				if (!s->type || strcmp(s->type, "interface") != 0 ||
+				    !s->name ||
+				    !set_contains(&explicit_non_wan, s->name))
+					continue;
+				dev = zc_uci_get(s, "device", "");
+				if (!*dev)
+					dev = zc_uci_get(s, "ifname", "");
+				if (is_pon_l3_dev_name(dev)) {
+					want_pon = false;
+					break;
+				}
+			}
+		}
 
 		if (!want_pon && phys_ports.count == 0 && cand_devs.count > 0 &&
 		    !have_net_doc) {
@@ -1049,18 +1174,50 @@ int zx279133_wan_ports_main(int argc, char **argv)
 		return 0;
 	}
 
+	/* Audit N-11: serialise concurrent invocations (init, procd
+	 * trigger, fw4 include, iface/net hotplug, udhcpc/odhcp6c hooks
+	 * can all fire at once on LuCI Apply). The UCI snapshot is taken
+	 * AFTER acquiring the lock, so the last writer always syncs the
+	 * newest configuration instead of an older snapshot overwriting
+	 * a newer role assignment. --status above stays lock-free.
+	 * If the lock file cannot be opened we still sync (availability
+	 * over serialisation) but say so in syslog. */
+	int lock_fd = -1;
+	{
+		char lock_rel[384];
+		const char *lock_path = zc_rel_path(
+			"/tmp/zx279133-wan-ports.lock", lock_rel,
+			sizeof(lock_rel));
+
+		lock_fd = open(lock_path, O_CREAT | O_RDWR, 0644);
+		if (lock_fd >= 0) {
+			while (flock(lock_fd, LOCK_EX) != 0 && errno == EINTR)
+				;
+		} else {
+			openlog("zx279133-wan-ports", LOG_PID, LOG_DAEMON);
+			syslog(LOG_WARNING,
+			       "cannot open lock file %s: %s; syncing unlocked",
+			       lock_path, strerror(errno));
+			closelog();
+		}
+	}
 	zc_collect_wan_phys_ports(&req);
 	{
 		int fd = zc_npu_ctl_open(true);
 		if (fd < 0) {
 			/* Tolerate early boot when kmod-zte-fnoffload is not yet loaded */
-			if (fd == -ENOENT || fd == -ENODEV || fd == -ENXIO)
+			if (fd == -ENOENT || fd == -ENODEV || fd == -ENXIO) {
+				if (lock_fd >= 0)
+					close(lock_fd);
 				return 0;
+			}
 			openlog("zx279133-wan-ports", LOG_PID, LOG_DAEMON);
 			syslog(LOG_WARNING, "open ctl failed: %s", strerror(-fd));
 			closelog();
 			fprintf(stderr, "zx279133-wan-ports: open ctl failed: %s\n",
 				strerror(-fd));
+			if (lock_fd >= 0)
+				close(lock_fd);
 			return 1;
 		}
 		rc = zc_npu_ctl_ioctl(fd, ZTE_NPU_CTL_IOC_SYNC_WAN_PORTS, &req);
@@ -1131,7 +1288,11 @@ int zx279133_wan_ports_main(int argc, char **argv)
 		closelog();
 		fprintf(stderr, "zx279133-wan-ports: sync [%s] failed: %s\n",
 			want[0] ? want : "none", strerror(-rc));
+		if (lock_fd >= 0)
+			close(lock_fd);
 		return 1;
 	}
+	if (lock_fd >= 0)
+		close(lock_fd);
 	return 0;
 }

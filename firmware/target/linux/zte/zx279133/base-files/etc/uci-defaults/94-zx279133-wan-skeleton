@@ -22,6 +22,9 @@
 #   PPPoE account / enables PON, then enables wan; for wan2 they must
 #   first remove lan1 from br-lan ports, then enable wan2. wan6
 #   (@wan, dhcpv6) waits on wan and needs no separate enable.
+# - wan/wan2 carry `option zte_wan_role 'wan'` (audit N-12): the
+#   hardware WAN role is declared, not inferred from firewall zone
+#   membership, so re-zoning them later cannot silently drop it.
 # - A disabled wan2 claims nothing: zte_lan_guard.sh ignores
 #   disabled/auto=0 interfaces when repairing br-lan ports, and
 #   zte-wan-ports skips them, so lan1 stays a LAN port until wan2 is
@@ -45,6 +48,7 @@ if [ -z "$(uci -q get network.wan)" ]; then
 		set network.wan.ipv6='1'
 		set network.wan.metric='10'
 		set network.wan.disabled='1'
+		set network.wan.zte_wan_role='wan'
 	EOI
 	changed=1
 fi
@@ -68,6 +72,7 @@ if [ -e /sys/firmware/devicetree/base/soc/ethernet@19000000/zte,companion-lan ] 
 			set network.wan2.proto='dhcp'
 			set network.wan2.metric='20'
 			set network.wan2.disabled='1'
+			set network.wan2.zte_wan_role='wan'
 		EOI
 		changed=1
 	fi

@@ -12,6 +12,22 @@
 # unset/auto DUID never fall back to 0004..., and performs a one-time
 # migration for existing auto-generated 0004<32-hex> DUID-UUIDs while
 # preserving any user-customized DUID.
+#
+# Audit N-14: the MAC used to come from "the first netdev that exists
+# right now" (wan, pon, eth0, lan1...), so driver load timing decided
+# the DUID (pon=base+0 vs lan1=base+1 vs eth0 conduit), and failure
+# exited 0 so uci-defaults deleted the script and never retried.
+# Now the DUID is derived from the factory identity, in order:
+#   1. `zte-ponctl apply-mac --boot` "base=" token: the factory base
+#      MAC from the parameter tags (pon = base+0), independent of
+#      which netdevs exist yet. 12-zte-pon-mac already ran it.
+#   2. board.json network.wan/lan macaddr (board-declared identity).
+#   3. the pon netdev itself (base+0 by construction).
+# On PON boards, if none is available yet the script exits non-zero
+# so uci-defaults keeps it and retries next boot, instead of baking
+# in a timing-dependent MAC. Non-PON boards keep a deterministic
+# netdev fallback. The migrated marker lives in the network config
+# (same file as the DUID); a legacy system marker is honoured.
 
 is_valid_unicast_mac() {
 	case "$1" in
@@ -49,44 +65,76 @@ read_netdev_mac() {
 	printf '%s' "$mac"
 }
 
-discover_hw_mac() {
-	local dev mac p
+has_pon_hardware() {
+	[ -d /sys/firmware/devicetree/base/soc/ethernet@19000000/pon ] || \
+	[ -d /proc/device-tree/soc/ethernet@19000000/pon ] || \
+	[ -c /dev/zte-pon ]
+}
 
-	for dev in wan pon eth0 lan1 lan2 lan3 lan4; do
-		mac="$(read_netdev_mac "$dev")" && { printf '%s' "$mac"; return 0; }
-	done
+factory_base_mac() {
+	local out tok mac p
 
-	for p in /sys/class/net/*; do
-		[ -d "$p/device" ] || continue
-		dev="${p##*/}"
-		mac="$(read_netdev_mac "$dev")" && { printf '%s' "$mac"; return 0; }
-	done
+	# 1. Factory base MAC from the parameter tags via zte-ponctl.
+	if [ -x /usr/sbin/zte-ponctl ]; then
+		out="$(/usr/sbin/zte-ponctl apply-mac --boot 2>/dev/null || true)"
+		for tok in $out; do
+			case "$tok" in
+			base=*)
+				mac="${tok#base=}"
+				if is_valid_unicast_mac "$mac"; then
+					printf '%s' "$mac"
+					return 0
+				fi
+				;;
+			esac
+		done
+	fi
 
-	for p in /sys/class/net/*; do
-		dev="${p##*/}"
-		[ "$dev" = "lo" ] && continue
-		mac="$(read_netdev_mac "$dev")" && { printf '%s' "$mac"; return 0; }
-	done
-
+	# 2. Board-declared MAC in board.json.
 	if [ -r /etc/board.json ] && command -v jsonfilter >/dev/null 2>&1; then
 		for p in '@.network.wan.macaddr' '@.network.lan.macaddr'; do
 			mac="$(jsonfilter -i /etc/board.json -e "$p" 2>/dev/null)"
-			is_valid_unicast_mac "$mac" && { printf '%s' "$mac"; return 0; }
+			if is_valid_unicast_mac "$mac"; then
+				printf '%s' "$mac"
+				return 0
+			fi
 		done
 	fi
+
+	# 3. The pon netdev carries base+0 by construction.
+	mac="$(read_netdev_mac pon)" && { printf '%s' "$mac"; return 0; }
 
 	return 1
 }
 
+discover_hw_mac() {
+	local mac dev
+
+	mac="$(factory_base_mac)" && { printf '%s' "$mac"; return 0; }
+
+	# PON board but factory identity not readable yet: fail so
+	# uci-defaults retries next boot rather than deriving the DUID
+	# from whichever netdev happened to exist (audit N-14).
+	has_pon_hardware && return 1
+
+	# Non-PON boards: deterministic netdev order as last resort.
+	for dev in lan1 lan2 lan3 lan4 eth0 wan; do
+		mac="$(read_netdev_mac "$dev")" && { printf '%s' "$mac"; return 0; }
+	done
+	return 1
+}
+
 mark_migrated() {
-	if uci -q get system.@system[0] >/dev/null 2>&1; then
-		uci -q set system.@system[0].zte_duid_ll_migrated='1'
-		uci -q commit system
-	fi
+	uci -q get network.globals >/dev/null 2>&1 || \
+		uci -q set network.globals='globals'
+	uci -q set network.globals.zte_duid_ll_migrated='1'
+	uci -q commit network
 }
 
 cur="$(uci -q get network.globals.dhcp_default_duid)"
-migrated="$(uci -q get system.@system[0].zte_duid_ll_migrated)"
+migrated="$(uci -q get network.globals.zte_duid_ll_migrated)"
+[ "$migrated" = "1" ] || \
+	migrated="$(uci -q get system.@system[0].zte_duid_ll_migrated)"
 
 need_set=0
 case "$cur" in
@@ -101,11 +149,17 @@ case "$cur" in
 esac
 
 if [ "$need_set" = "1" ]; then
-	hw_mac="$(discover_hw_mac)" || exit 0
+	if ! hw_mac="$(discover_hw_mac)"; then
+		logger -t zte-duid-ll -p daemon.warn \
+			"factory MAC not available yet; will retry next boot (DUID not set)"
+		exit 1
+	fi
 	mac_hex="$(printf '%s' "$hw_mac" | tr -d ':' | tr 'A-F' 'a-f')"
 	uci -q get network.globals >/dev/null 2>&1 || uci -q set network.globals='globals'
 	uci -q set network.globals.dhcp_default_duid="00030001${mac_hex}"
 	uci -q commit network
+	logger -t zte-duid-ll \
+		"DUID-LL derived from factory base MAC"
 fi
 
 mark_migrated

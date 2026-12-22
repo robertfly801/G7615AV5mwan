@@ -1,46 +1,88 @@
 #!/bin/sh
-# First-boot system & firewall tuning for ZTE ZXHN G7615AV5 (ZX279133 dual-core A53, Linux 7.3.x)
+# First-boot system tuning for ZTE ZXHN G7615AV5 (ZX279133 dual-core A53).
+#
+# Audit N-08/N-16: this used to run on EVERY sysupgrade (uci-defaults
+# reappear from rom) and silently revert user choices (NTP servers,
+# NTP service, vsftpd). It is now once-only, with the marker stored in
+# the SAME config file as the values it guards, so keep-config
+# sysupgrade preserves marker and values together and resetting one
+# config re-applies only that config's defaults. Migration safety:
+# where a value already shows user intent (custom NTP server list,
+# vsftpd explicitly enabled, zram algo already set) it is respected
+# even on the first run of this version; only unset/factory values
+# receive the defaults below.
+#
+# The transparent LAN UDP/123 NTP redirect this script used to create
+# is gone (N-16: hijack defaults off; LAN clients may use external
+# NTP). A redirect section still matching exactly what the old script
+# wrote is removed once; a user-modified section is left alone.
 
-# 1. ZRAM algorithm fix:
-#    OpenWrt /etc/init.d/zram defaults to legacy "lzo" when zram_comp_algo is unset, overriding
-#    the kernel's faster "lzo-rle" default. Explicitly pin lzo-rle.
-#    (Note: Linux 7.3 manages per-CPU compression streams automatically in kernel; ZX279133 is
-#    dual-core CPU0/CPU1, so no manual zram_comp_streams=4 or iperf3 -A 3 affinity is set.)
+# 1. ZRAM algorithm + domestic NTP servers & local LAN NTP server.
+#    OpenWrt /etc/init.d/zram defaults to legacy "lzo" when
+#    zram_comp_algo is unset, overriding the kernel's faster
+#    "lzo-rle" default. Explicitly pin lzo-rle (only when unset).
 if uci -q get system.@system[0] >/dev/null; then
-	uci set system.@system[0].zram_comp_algo='lzo-rle'
+	if [ "$(uci -q get system.@system[0].zwrt_tuning_init)" != "1" ]; then
+		[ -z "$(uci -q get system.@system[0].zram_comp_algo)" ] && \
+			uci set system.@system[0].zram_comp_algo='lzo-rle'
+		if uci -q get system.ntp >/dev/null; then
+			# Replace the server list only when it is empty,
+			# still the OpenWrt factory pool, or already the
+			# list below. Anything else is a user choice.
+			servers="$(uci -q get system.ntp.server)"
+			custom=0
+			for s in $servers; do
+				case "$s" in
+				*.pool.ntp.org|ntp.aliyun.com|ntp.tencent.com|ntp.ntsc.ac.cn|cn.ntp.org.cn) ;;
+				*) custom=1 ;;
+				esac
+			done
+			if [ "$custom" = "0" ]; then
+				uci set system.ntp.enabled='1'
+				uci set system.ntp.enable_server='1'
+				uci -q delete system.ntp.server
+				uci add_list system.ntp.server='ntp.aliyun.com'
+				uci add_list system.ntp.server='ntp.tencent.com'
+				uci add_list system.ntp.server='ntp.ntsc.ac.cn'
+				uci add_list system.ntp.server='cn.ntp.org.cn'
+			fi
+		fi
+		uci set system.@system[0].zwrt_tuning_init='1'
+		uci commit system
+	fi
 fi
 
-# 2. High-availability domestic NTP servers & local LAN NTP server
-if uci -q get system.ntp >/dev/null; then
-	uci set system.ntp.enabled='1'
-	uci set system.ntp.enable_server='1'
-	uci -q delete system.ntp.server
-	uci add_list system.ntp.server='ntp.aliyun.com'
-	uci add_list system.ntp.server='ntp.tencent.com'
-	uci add_list system.ntp.server='ntp.ntsc.ac.cn'
-	uci add_list system.ntp.server='cn.ntp.org.cn'
-fi
-uci commit system
-
-# 3. Transparent LAN UDP/123 NTP calibration redirect to local ntpd
+# 2. Remove the old script-created NTP redirect exactly once (N-16).
 if uci -q get firewall.@defaults[0] >/dev/null; then
-	uci -q delete firewall.zwrt_ntp_hijack
-	uci set firewall.zwrt_ntp_hijack='redirect'
-	uci set firewall.zwrt_ntp_hijack.name='ZWRT-LAN-NTP-Redirect'
-	uci set firewall.zwrt_ntp_hijack.src='lan'
-	uci set firewall.zwrt_ntp_hijack.proto='udp'
-	uci set firewall.zwrt_ntp_hijack.src_dport='123'
-	uci set firewall.zwrt_ntp_hijack.dest_port='123'
-	uci set firewall.zwrt_ntp_hijack.target='DNAT'
-	uci set firewall.zwrt_ntp_hijack.family='any'
-	uci commit firewall
+	if [ "$(uci -q get firewall.@defaults[0].zwrt_tuning_init)" != "1" ]; then
+		if [ "$(uci -q get firewall.zwrt_ntp_hijack)" = "redirect" ] && \
+		   [ "$(uci -q get firewall.zwrt_ntp_hijack.name)" = "ZWRT-LAN-NTP-Redirect" ] && \
+		   [ "$(uci -q get firewall.zwrt_ntp_hijack.src)" = "lan" ] && \
+		   [ "$(uci -q get firewall.zwrt_ntp_hijack.proto)" = "udp" ] && \
+		   [ "$(uci -q get firewall.zwrt_ntp_hijack.src_dport)" = "123" ] && \
+		   [ "$(uci -q get firewall.zwrt_ntp_hijack.dest_port)" = "123" ] && \
+		   [ "$(uci -q get firewall.zwrt_ntp_hijack.target)" = "DNAT" ]; then
+			uci -q delete firewall.zwrt_ntp_hijack
+			logger -t zwrt-tuning \
+				"removed legacy LAN NTP redirect (hijack now defaults off, audit N-16)"
+		fi
+		uci set firewall.@defaults[0].zwrt_tuning_init='1'
+		uci commit firewall
+	fi
 fi
 
-# 4. Keep vsftpd disabled by default on fresh flash (enable on demand in LuCI Services -> FTP)
+# 3. Keep vsftpd disabled by default on fresh flash (enable on demand
+#    in LuCI Services -> FTP). Only when never explicitly configured:
+#    an explicit enable4/enable6 (user turned FTP on) is respected.
 if uci -q get vsftpd.listen >/dev/null; then
-	uci set vsftpd.listen.enable4='0'
-	uci set vsftpd.listen.enable6='0'
-	uci commit vsftpd
+	if [ "$(uci -q get vsftpd.listen.zwrt_tuning_init)" != "1" ]; then
+		[ -z "$(uci -q get vsftpd.listen.enable4)" ] && \
+			uci set vsftpd.listen.enable4='0'
+		[ -z "$(uci -q get vsftpd.listen.enable6)" ] && \
+			uci set vsftpd.listen.enable6='0'
+		uci set vsftpd.listen.zwrt_tuning_init='1'
+		uci commit vsftpd
+	fi
 fi
 
 exit 0

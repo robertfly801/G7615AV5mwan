@@ -21,6 +21,19 @@ Product/cache layers run in the candidate build workflow (manifest and
 image checks via check_product.py, lockfile-hashed cache keys saved only
 on success).
 
+P2 hardening (audit F7-F12): nested toolkit workflows' actions are pinned
+to the same lockfile SHAs (they are inert under toolkit/ but must not
+become a floating publish path if moved), runner labels are dated
+ubuntu-XX.YY (never *-latest), root workflows take no workflow_dispatch
+inputs (a new input needs a whitelist validation reviewed with this gate),
+the publish-from-repo copy keeps its tag whitelist + sha256 verification
+and no-clobber rule, build.yml keeps recording runner/apt/tool versions
+and the version string into build-inputs.json, the WSL scripts keep the
+ZWRT_UNLOCKED opt-in for floating inputs, the CVE procd hash comment
+cannot diverge from the code value, and toolkit/tools/sha256sums.txt
+agrees with docs/binary-inventory.txt. Each rule has a counterexample in
+the P2 face-4 notes; unparsed shapes fail closed.
+
 P1 hardening (2026-12-22, audit F1-F5/F7/F9): each rule below was added
 with a counterexample that the previous gate silently passed (HEAD clone,
 `git clone -b`, mixed pinned+floating feed lines, contents: write +
@@ -185,6 +198,118 @@ for wf in workflows:
     ):
         err(f"{wf.name}: scheduled workflows forbidden (no auto-build/publish, audit F4)")
 
+# --- P2 (audit F7/F12): runner labels + dispatch inputs, root workflows ---
+for wf in workflows:
+    text = wf.read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    for m in re.finditer(r"^\s*runs-on:\s*(\S+)\s*$", code, re.M):
+        if not re.fullmatch(r"ubuntu-\d{2}\.\d{2}", m.group(1)):
+            err(f"{wf.name}: runs-on {m.group(1)!r} is not a dated ubuntu-XX.YY label (audit F7)")
+    if "runs-on:" in code and not re.search(r"^\s*runs-on:\s*\S+\s*$", code, re.M):
+        err(f"{wf.name}: runs-on line unparsed, refusing to skip runner check")
+    # No dispatch inputs in root workflows: an input is an unvalidated ref
+    # until a whitelist check is reviewed together with this gate (F12).
+    if re.search(r"workflow_dispatch:\s*\n\s+inputs:", code):
+        err(f"{wf.name}: workflow_dispatch inputs forbidden without whitelist validation in this gate (audit F12)")
+
+# --- P2 (audit F7/F9/F12): nested toolkit workflows ---
+# GitHub only executes the root .github/workflows/, so toolkit/.github is
+# inert today; pinning + no-clobber keep it from becoming a floating
+# publish path if it is ever moved. Full root discipline (contents: write,
+# git push, floating source) is NOT claimed for the toolkit build copy:
+# that is exactly why it must stay nested (see its header note).
+tk_wf_dir = ROOT / "toolkit" / ".github" / "workflows"
+tk_workflows = sorted(tk_wf_dir.glob("*.yml")) + sorted(tk_wf_dir.glob("*.yaml")) if tk_wf_dir.is_dir() else []
+if not tk_workflows:
+    err("toolkit/.github/workflows missing (expected the inert upstream copies)")
+for wf in tk_workflows:
+    text = wf.read_text()
+    code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    uses_lines = [ln for ln in text.splitlines() if re.search(r"^\s*-?\s*uses:", ln)]
+    matched = 0
+    for m in re.finditer(r"uses:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#]+)", text):
+        matched += 1
+        action_path, ref = m.groups()
+        action = "/".join(action_path.split("/")[:2])
+        pinned = lock.get("github_actions", {}).get(action)
+        if pinned is None:
+            err(f"toolkit/{wf.name}: action {action} not in lockfile")
+        elif ref != pinned:
+            err(f"toolkit/{wf.name}: {action_path}@{ref} != lockfile pin {pinned}")
+    if matched != len(uses_lines):
+        err(f"toolkit/{wf.name}: {len(uses_lines) - matched} uses: line(s) unparsed, refusing to skip pin check")
+    if "--clobber" in code:
+        err(f"toolkit/{wf.name}: release asset overwrite forbidden (audit F4/F9)")
+    for m in re.finditer(r"^\s*runs-on:\s*(\S+)\s*$", code, re.M):
+        if not re.fullmatch(r"ubuntu-\d{2}\.\d{2}", m.group(1)):
+            err(f"toolkit/{wf.name}: runs-on {m.group(1)!r} is not a dated ubuntu-XX.YY label (audit F7)")
+
+# Publish-from-repo copy must keep tag whitelist + hash verification (F9/F12).
+pub_path = tk_wf_dir / "publish-release-from-repo.yml"
+if not pub_path.is_file():
+    err("toolkit/.github/workflows/publish-release-from-repo.yml missing")
+else:
+    pub = pub_path.read_text()
+    for marker in (r"^v[0-9]{4}", "sha256sum -c sha256sums", "sha256sum -c tools/sha256sums.txt",
+                   "persist-credentials: false"):
+        if marker not in pub:
+            err(f"publish-release-from-repo.yml: required F9/F12 marker missing: {marker!r}")
+
+# --- P2 (audit F7/F8): build.yml provenance recording must not regress ---
+build_text = (wf_dir / "build.yml").read_text() if (wf_dir / "build.yml").is_file() else ""
+for marker in ("build-inputs.json", "runner_image_version", "runner_label",
+               "apt_versions", "apt-versions-full.txt", "tool-versions.txt",
+               "version_string", "CONFIG_VERSION_NUMBER", "ImageVersion"):
+    if marker not in build_text:
+        err(f"build.yml: required F7/F8 provenance marker missing: {marker!r}")
+dep_path = ROOT / ".github" / "dependabot.yml"
+if not dep_path.is_file() or "github-actions" not in dep_path.read_text():
+    err(".github/dependabot.yml missing or not covering github-actions (audit F7)")
+
+# --- P2 (audit F10): WSL floating inputs stay explicit opt-in ---
+for rel in ("toolkit/scripts/wsl_build_common.sh", "toolkit/scripts/wsl_build_g7615av5_full.sh"):
+    p = ROOT / rel
+    if not p.is_file():
+        err(f"{rel} missing")
+        continue
+    t = p.read_text()
+    if "ZWRT_UNLOCKED" not in t or "NON-LOCKED" not in t:
+        err(f"{rel}: ZWRT_UNLOCKED opt-in / NON-LOCKED marking missing (audit F10)")
+
+# --- P2 (audit F11): CVE procd hash comment must equal the code value ---
+if cve_path.is_file():
+    hashes = set(re.findall(r"\b[0-9a-f]{64}\b", cve_path.read_text()))
+    if len(hashes) != 1:
+        err(f"apply_upstream_cve_updates.sh: expected exactly one distinct 64-hex hash (comment == code), found {len(hashes)} (audit F11)")
+
+# --- P2 (audit F9): toolkit/tools/sha256sums.txt agrees with inventory ---
+inv_path = ROOT / "docs" / "binary-inventory.txt"
+sums_path = ROOT / "toolkit" / "tools" / "sha256sums.txt"
+if not sums_path.is_file():
+    err("toolkit/tools/sha256sums.txt missing (audit F9)")
+else:
+    sums = {}
+    for ln in sums_path.read_text().splitlines():
+        ln = ln.strip()
+        if not ln or ln.startswith("#"):
+            continue
+        m = re.match(r"^([0-9a-f]{64})\s+(tools/\S.*)$", ln)
+        if not m:
+            err(f"toolkit/tools/sha256sums.txt: unparsed line: {ln!r}")
+            continue
+        sums["toolkit/" + m.group(2)] = m.group(1)
+    inv_tools = {}
+    if inv_path.is_file():
+        for ln in inv_path.read_text().splitlines():
+            m = re.match(r"^([0-9a-f]{64})\s+(toolkit/tools/\S.*)$", ln.strip())
+            if m:
+                inv_tools[m.group(2)] = m.group(1)
+    if sums != inv_tools:
+        err(f"toolkit/tools/sha256sums.txt != binary-inventory toolkit/tools entries: "
+            f"only-sums={sorted(set(sums) - set(inv_tools))} "
+            f"only-inventory={sorted(set(inv_tools) - set(sums))} "
+            f"hash-diff={sorted(k for k in set(sums) & set(inv_tools) if sums[k] != inv_tools[k])}")
+
 # Binary inventory: coverage + hash match (audit F9).
 inv_path = ROOT / "docs" / "binary-inventory.txt"
 if not inv_path.is_file():
@@ -234,6 +359,40 @@ elif build_path.is_file():
             f"only-expected={sorted(expected - configured)} "
             f"only-configured={sorted(configured - expected)}"
         )
+
+
+# mwan3 shipped default must be completely inert (audit N-10): every
+# interface/rule section in the vendored default config disabled, so
+# an unconfigured mwan3 cannot affect routing. Unparsed shapes fail
+# closed. (On-device half: 99-zx279133-mwan3 uci-defaults.)
+mwan_cfg = ROOT / "packages" / "mwan3" / "mwan3" / "files" / "etc" / "config" / "mwan3"
+if not mwan_cfg.is_file():
+    err("packages/mwan3/mwan3/files/etc/config/mwan3 missing")
+else:
+    section = None
+    seen_sections = 0
+    for ln in mwan_cfg.read_text().splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r"config\s+(\S+)(?:\s+'([^']*)')?$", s)
+        if m:
+            section = (m.group(1), m.group(2) or "")
+            if section[0] in ("interface", "rule"):
+                seen_sections += 1
+            continue
+        m = re.match(r"(?:option|list)\s+(\S+)\s+'([^']*)'$", s)
+        if not m or section is None:
+            err(f"mwan3 default config: unparsed line: {ln!r}")
+            continue
+        if section[0] in ("interface", "rule") and m.group(1) == "enabled":
+            if m.group(2) not in ("0", "false", "no", "off", "disabled"):
+                err(
+                    f"mwan3 default config: {section[0]} '{section[1]}' "
+                    f"enabled={m.group(2)!r}, must ship disabled (audit N-10)"
+                )
+    if seen_sections == 0:
+        err("mwan3 default config: no interface/rule sections parsed")
 
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():

@@ -23,8 +23,17 @@ fi
 zte_wifi_tune_irqs
 
 (
+	# Audit N-18: coalesce bursts (existing lock/rearm) AND enforce a
+	# minimum interval between fw4 reloads. A wlan add inside the
+	# interval does not reload immediately; the loop waits out the
+	# interval and then reloads once, so the new device still gets
+	# bound into the flowtable, just without reload churn (each fw4
+	# reload also re-triggers wan-ports sync via the fw4 include).
+	# Failures are logged instead of swallowed.
 	LOCK="/tmp/zte-wifi-fw4.lock"
 	REARM="/tmp/zte-wifi-fw4.rearm"
+	LAST="/tmp/zte-wifi-fw4.last-reload"
+	MIN_INTERVAL=30
 	: > "$REARM" 2>/dev/null || true
 	mkdir "$LOCK" 2>/dev/null || exit 0
 	trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
@@ -36,7 +45,28 @@ zte_wifi_tune_irqs
 		if [ -x /sbin/fw4 ] && \
 		   [ "$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)" = "1" ]; then
 			if /etc/init.d/firewall enabled 2>/dev/null; then
-				fw4 reload >/dev/null 2>&1
+				last=0
+				[ -r "$LAST" ] && read -r last < "$LAST" 2>/dev/null
+				case "$last" in ''|*[!0-9]*) last=0 ;; esac
+				now=$(date +%s)
+				wait=$((last + MIN_INTERVAL - now))
+				if [ "$wait" -gt 0 ]; then
+					# Inside the debounce window: wait it
+					# out, then reload once below. New
+					# adds during the wait set REARM and
+					# are covered by this same reload.
+					sleep "$wait"
+					rm -f "$REARM" 2>/dev/null
+					zte_wifi_tune_irqs
+				fi
+				if fw4 reload >/dev/null 2>&1; then
+					date +%s > "$LAST" 2>/dev/null
+					logger -t zte-wifi-fw4 \
+						"fw4 reloaded to bind WLAN flowtable devices"
+				else
+					logger -t zte-wifi-fw4 -p daemon.warn \
+						"fw4 reload failed after WLAN add; flowtable may not include new WLAN device"
+				fi
 				need_repin=1
 			fi
 		fi

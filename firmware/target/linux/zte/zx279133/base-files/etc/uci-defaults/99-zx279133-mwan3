@@ -1,10 +1,51 @@
 #!/bin/sh
-# mwan3 ships with its "wan" entry enabled and tracked by pinging public
-# resolvers; if they do not answer, its default policy makes the Internet
-# unreachable. Switch the entry off as long as the configuration is the
-# untouched default, so mwan3 only acts once it has been configured.
-[ -f /etc/config/mwan3 ] && [ -f /rom/etc/config/mwan3 ] || exit 0
-cmp -s /etc/config/mwan3 /rom/etc/config/mwan3 || exit 0
-uci -q set mwan3.wan.enabled=0
+# Audit N-10: mwan3 must be completely inert until the user configures
+# it. The vendored default config currently ships every interface and
+# rule disabled, and CI (scripts/ci/check_gates.py) fails if that ever
+# changes; this script is the on-device half of the same invariant and
+# no longer relies on disabling only the "wan" entry after a whole-file
+# cmp against /rom.
+#
+# Once semantics, marker in the mwan3 config itself
+# (mwan3.globals.zte_default_disabled):
+# - config byte-identical to the shipped default  -> untouched:
+#   disable EVERY interface and rule section, then mark.
+# - every interface/rule already disabled          -> nothing to do,
+#   just mark (covers keep-config upgrades whose file was reformatted
+#   by an earlier uci commit).
+# - anything enabled and config differs from /rom  -> user-configured:
+#   touch nothing, just mark so later upgrades never re-judge it.
+[ -f /etc/config/mwan3 ] || exit 0
+[ "$(uci -q get mwan3.globals.zte_default_disabled)" = "1" ] && exit 0
+
+sections=""
+any_enabled=0
+for sec in $(uci -q show mwan3 2>/dev/null | \
+		sed -n 's/^mwan3\.\([^.=]*\)=\(interface\|rule\)$/\1/p'); do
+	sections="$sections $sec"
+	case "$(uci -q get "mwan3.$sec.enabled")" in
+	1|true|yes|on|enabled) any_enabled=1 ;;
+	esac
+done
+
+if [ "$any_enabled" = "1" ]; then
+	if [ -f /rom/etc/config/mwan3 ] && \
+	   cmp -s /etc/config/mwan3 /rom/etc/config/mwan3; then
+		# Untouched shipped default with enabled entries: switch
+		# them all off so an unconfigured mwan3 cannot affect
+		# routing (its default policy would blackhole traffic).
+		for sec in $sections; do
+			uci -q set "mwan3.$sec.enabled=0"
+		done
+		logger -t zx279133-mwan3 \
+			"disabled all interface/rule entries in untouched default mwan3 config"
+	else
+		logger -t zx279133-mwan3 \
+			"mwan3 config differs from shipped default; leaving user configuration untouched"
+	fi
+fi
+
+uci -q get mwan3.globals >/dev/null 2>&1 || uci -q set mwan3.globals=globals
+uci -q set mwan3.globals.zte_default_disabled='1'
 uci -q commit mwan3
 exit 0

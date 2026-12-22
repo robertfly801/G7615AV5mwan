@@ -2,9 +2,13 @@
 # In /lib/netifd/dhcpv6.script, $1 is the netdev and $2 is the state action.
 # Sync NPPT_GLB 0x10 / SDT 1 / SPA WAN port role on odhcp6c started BEFORE
 # the first RS / DHCPv6 SOLICIT packet is transmitted.
+# Failures are logged, not swallowed (audit N-18).
 case "$2" in
 started|bound|informed|updated|rebound|ra-updated)
-	[ -x /usr/libexec/zx279133-wan-ports ] && \
-		/usr/libexec/zx279133-wan-ports >/dev/null 2>&1 || true
+	if [ -x /usr/libexec/zx279133-wan-ports ]; then
+		/usr/libexec/zx279133-wan-ports >/dev/null 2>&1 || \
+			logger -t zx279133-wan-ports -p daemon.warn \
+				"sync failed from odhcp6c hook $2 $1 (rc=$?)"
+	fi
 	;;
 esac

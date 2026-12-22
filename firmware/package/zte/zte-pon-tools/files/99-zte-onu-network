@@ -2,39 +2,83 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # First-boot LAN defaults for non-SR1010 ZX279133 ONUs/gateways (STAR SG350H and
-# homologous models). Guarded by a persistent marker so custom user LAN IP or
-# bridge settings survive sysupgrade.
+# homologous models).
+#
+# Audit N-09: the once-marker used to live in /etc/config/system while
+# the values it guarded live in /etc/config/network. The two files are
+# preserved/reset independently by sysupgrade, so resetting system
+# alone re-ran this script and forcibly reset a user-customised LAN
+# (subnet, proto, auto) to 192.168.1.1, while a damaged network with
+# the marker intact was never repaired. Now:
+# - the marker lives in the network config itself
+#   (network.globals.zte_onu_net_init), same file as the guarded
+#   values, so they survive or reset together;
+# - a legacy system marker is migrated without touching the LAN;
+# - defaults only FILL MISSING fields, never overwrite an existing
+#   device/proto/ipaddr/netmask/auto, so even with both markers gone
+#   a customised LAN survives;
+# - a missing lan section is recreated with defaults even if the
+#   marker is present (deeper br-lan damage is zte-lan-guard's job).
 
 . /lib/functions/system.sh
 
 case "$(board_name)" in
 zte,zx279133-sr1010|zte,zx279133-sr1010-max) exit 0 ;;
 esac
-[ "$(uci -q get system.@system[0].zte_onu_net_init)" = 1 ] && exit 0
+[ -f /etc/config/network ] || exit 0
 
-uci -q set network.lan.device=br-lan
-uci -q set network.lan.proto=static
-uci -q set network.lan.ipaddr=192.168.1.1
-uci -q set network.lan.netmask=255.255.255.0
+marker="$(uci -q get network.globals.zte_onu_net_init)"
+legacy="$(uci -q get system.@system[0].zte_onu_net_init)"
 
-if [ -e /proc/device-tree/chosen/zte,sg351-safe-network ] || \
-   [ -e /proc/device-tree/chosen/zte,onu-safe-network ]; then
-	uci -q set network.lan.auto=0
-else
-	uci -q set network.lan.auto=1
+if [ "$marker" = "1" ] && [ -n "$(uci -q get network.lan)" ]; then
+	exit 0
+fi
+
+# Legacy install: defaults were already applied once; only move the
+# marker into the network config, do not touch the LAN values.
+if [ "$marker" != "1" ] && [ "$legacy" = "1" ] && \
+   [ -n "$(uci -q get network.lan)" ]; then
+	uci -q get network.globals >/dev/null 2>&1 || \
+		uci -q set network.globals=globals
+	uci -q set network.globals.zte_onu_net_init=1
+	uci -q commit network
+	exit 0
+fi
+
+# Fresh network config (or lan section lost): fill missing fields only.
+[ -n "$(uci -q get network.lan)" ] || uci -q set network.lan=interface
+[ -n "$(uci -q get network.lan.device)" ] || \
+	uci -q set network.lan.device=br-lan
+[ -n "$(uci -q get network.lan.proto)" ] || \
+	uci -q set network.lan.proto=static
+[ -n "$(uci -q get network.lan.ipaddr)" ] || \
+	uci -q set network.lan.ipaddr=192.168.1.1
+[ -n "$(uci -q get network.lan.netmask)" ] || \
+	uci -q set network.lan.netmask=255.255.255.0
+
+if [ -z "$(uci -q get network.lan.auto)" ]; then
+	if [ -e /proc/device-tree/chosen/zte,sg351-safe-network ] || \
+	   [ -e /proc/device-tree/chosen/zte,onu-safe-network ]; then
+		uci -q set network.lan.auto=0
+	else
+		uci -q set network.lan.auto=1
+	fi
 fi
 
 uci -q show network | while IFS= read -r line; do
 	case "$line" in
 		network.*=device)
 			section=${line%%=*}
-			[ "$(uci -q get "$section.name")" = br-lan ] &&
+			if [ "$(uci -q get "$section.name")" = br-lan ] && \
+			   [ -z "$(uci -q get "$section.vlan_filtering")" ]; then
 				uci -q set "$section.vlan_filtering=0"
+			fi
 			;;
 	esac
 done
 
-uci -q set system.@system[0].zte_onu_net_init=1
+uci -q get network.globals >/dev/null 2>&1 || \
+	uci -q set network.globals=globals
+uci -q set network.globals.zte_onu_net_init=1
 uci -q commit network
-uci -q commit system
 exit 0
