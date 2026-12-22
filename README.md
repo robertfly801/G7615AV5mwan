@@ -1,16 +1,33 @@
-# G7615AV5mwan
+# G7615AV5mwan — G7615AV5 production system source collection
 
-ZTE ZXHN G7615AV5（移动版 vid=104）ZWRT Full 固件自动编译：上游
-[vhu231/ZWRT-G7615AV5](https://github.com/vhu231/ZWRT-G7615AV5) /
-[vhu231/ZWRT-Mod](https://github.com/vhu231/ZWRT-Mod) 发布正式版后，
-自动按其 Stage 2 Full 配方复刻编译，并注入
-[dl12345/mwan3](https://github.com/dl12345/mwan3)（mwan3-nft）+
-[dl12345/luci-app-mwan3](https://github.com/dl12345/luci-app-mwan3)，
-产物发布到本仓库 Releases（pre-release，未实机验证）。
+Complete source collection for a production-grade G7615AV5 system
+(main router + ONT, dual-WAN with mwan3), maintained as a fork of the
+full upstream code — not a thin builder. Owner decision 2026-12-22;
+see `docs/AUDIT-2026-12-22.md` for the audit that drives the roadmap
+(83 findings: Critical 8 / High 22 / Medium 37 / Low 16).
 
-- 触发：每天 11:17（Asia/Shanghai）轮询上游正式版，有新版才编；
-  也可在 Actions 页手动触发，可指定上游 tag / 强制重编。
-- 唯一增量是 mwan3-nft 相关包；每次构建会与官方 Full manifest
-  做包名对照，差异文件随 Release 发布。
-- 本仓库不含任何个人配置与凭证；固件刷机参数不在仓库内。
-- 刷机前核对 SHA256SUMS，保留 BootWeb 恢复路径。
+## Layout
+
+| Path | Content |
+|---|---|
+| `firmware/` | ZWRT-Mod firmware source, pinned import |
+| `toolkit/` | ZWRT-G7615AV5 flashing toolkit + BootWeb, pinned import (prebuilt binaries: see `docs/BINARIES.md`) |
+| `packages/mwan3/` | dl12345 mwan3 + luci-app-mwan3, pinned import |
+| `inputs.lock.json` | Single source of truth: every external input pinned by full commit SHA |
+| `docs/` | Audit report, maintenance policy, release discipline, binary provenance |
+| `scripts/ci/` | Fail-closed CI gates |
+
+## Workflows
+
+- `bootstrap-import` (manual): idempotent import of pinned components.
+- `ci-gates` (push/PR/manual): input-pinning + static discipline gates.
+- `build` (manual): candidate Full + mwan3 build from in-repo sources;
+  artifacts only, never a Release. Formal releases follow
+  `docs/RELEASE.md`.
+
+## Status
+
+Skeleton + pinned import + gates (2026-12-22). Next: P0 structural fixes
+(recovery chain / anti-brick, secure defaults), then P1 supply chain and
+default behavior, then P2. Historical thin-builder pre-releases are kept
+for reference and are untested/superseded.
