@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Apply ZTE-BootWeb compatibility to a ZWRT source/build tree for G7615AV5:
-#  1. Support online `sysupgrade` on BootWeb's unified 185 MiB UBI layout
-#     (where FIT kernel lives in `ubi0:kernel` alongside `ubi0:rootfs` and
-#     `ubi0:rootfs_data`, while OEM `kernel1` @ 0x01700000 is hidden/preserved).
+#  1. Assert firmware platform.sh carries unified-layout sysupgrade
+#     support (zte_single_slot_*); no branch injection (audit C3).
 #  2. Allow read-write access ONLY to `partition@1100000` (`middle`) in
 #     `zx279133-zte-g7615av5.dts` (keeping `u-boot`, `others`, `parameter tags`,
 #     `wlan`, `usercfg` strictly `read-only;`) so userland `zte-boot` can switch
@@ -27,46 +26,16 @@ echo "[*] Applying ZTE-BootWeb unified-UBI sysupgrade & middle-partition RW supp
 python3 - <<'PY'
 from pathlib import Path
 
+# Unified-layout sysupgrade support lives in firmware platform.sh
+# (zte_single_slot_*, audit C3/C4) since the complete-repo merge; this
+# script no longer injects branches into platform.sh. Assert it is
+# present so an old firmware tree fails loudly instead of silently
+# losing unified-layout upgrade support.
 plat_path = Path("target/linux/zte/base-files/lib/upgrade/platform.sh")
 plat = plat_path.read_text(encoding="utf-8")
-marker = 'zte_find_ubi_vol "$(zte_find_ubi "$ubi")" kernel'
-changed_plat = False
-
-if marker not in plat:
-    a_chk = '\t\t\telif command -v zte-fwslot >/dev/null 2>&1; then\n\t\t\t\tzte-fwslot check "$1"'
-    r_chk = (
-        '\t\t\telif [ -n "$ubi" ] && [ -n "$(zte_find_ubi "$ubi")" ] && \\\n'
-        '\t\t\t     [ -n "$(zte_find_ubi_vol "$(zte_find_ubi "$ubi")" kernel)" ]; then\n'
-        '\t\t\t\tif ! zte_mtd_is_writeable "$ubi"; then\n'
-        '\t\t\t\t\tv "flash upgrade disabled: ubi (mtd${ubi}) is read-only"\n'
-        '\t\t\t\t\treturn 1\n'
-        '\t\t\t\tfi\n'
-        '\t\t\t\tCI_KERNPART="kernel"\n'
-        '\t\t\t\tCI_UBIPART="ubi"\n'
-        '\t\t\t\tnand_do_platform_check "$(zte_board_name)" "$1"\n'
-        + a_chk
-    )
-    a_upg = '\t\t\telif command -v zte-fwslot >/dev/null 2>&1; then\n\t\t\t\tzte-fwslot flash "$1" || {'
-    r_upg = (
-        '\t\t\telif [ -n "$ubi" ] && [ -n "$(zte_find_ubi "$ubi")" ] && \\\n'
-        '\t\t\t     [ -n "$(zte_find_ubi_vol "$(zte_find_ubi "$ubi")" kernel)" ]; then\n'
-        '\t\t\t\tif ! zte_mtd_is_writeable "$ubi"; then\n'
-        '\t\t\t\t\tv "flash upgrade disabled: ubi (mtd${ubi}) is read-only"\n'
-        '\t\t\t\t\treturn 1\n'
-        '\t\t\t\tfi\n'
-        '\t\t\t\tCI_KERNPART="kernel"\n'
-        '\t\t\t\tCI_UBIPART="ubi"\n'
-        '\t\t\t\tnand_do_upgrade "$1"\n'
-        + a_upg
-    )
-    if plat.count(a_chk) != 1 or plat.count(a_upg) != 1:
-        raise SystemExit("Unexpected platform.sh layout while patching BootWeb unified-UBI support")
-    plat = plat.replace(a_chk, r_chk, 1).replace(a_upg, r_upg, 1)
-    plat_path.write_text(plat, encoding="utf-8")
-    changed_plat = True
-    print("  [+] Patched", plat_path)
-else:
-    print("  [=] Already patched:", plat_path)
+if "zte_single_slot_do_upgrade" not in plat or "zte_layout_probe" not in plat:
+    raise SystemExit("firmware platform.sh lacks single-slot layout support; refusing to patch")
+print("  [=] platform.sh single-slot support present (no injection)")
 
 dts_candidates = [Path("target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615av5.dts")]
 dts_candidates.extend(Path(".").glob("build_dir/target-*/linux-zte_zx279133/linux-*/arch/arm64/boot/dts/zte/zx279133-zte-g7615av5.dts"))
@@ -99,10 +68,6 @@ for dp in dts_candidates:
         print("  [=] middle partition already RW in", dp)
     else:
         raise SystemExit(f"Could not find partition@1100000 in {dp}")
-
-if changed_plat:
-    for p in Path(".").glob("bin/targets/zte/zx279133/packages/base-files*.apk"):
-        p.unlink(missing_ok=True)
 
 if changed_dts:
     for p in Path(".").glob("build_dir/target-*/linux-zte_zx279133/*g7615av5*.dtb"):

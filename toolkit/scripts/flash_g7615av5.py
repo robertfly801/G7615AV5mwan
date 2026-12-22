@@ -828,14 +828,25 @@ def run_legacy_initramfs_flow(
             raise RuntimeError("Timed out waiting for ZWRT initramfs SSH on port 22!")
         time.sleep(5)
 
-    print("\n=== [Stage 2 - Legacy] Formatting UBI (mtd7) & flashing permanent sysupgrade.bin ===")
+    precheck_sysupgrade_image(sysupgrade_path)
+    print("\n=== [Stage 2 - Legacy] Formatting UBI & flashing permanent sysupgrade.bin ===")
     r = ssh_cmd(args.ip, "cat /tmp/sysinfo/board_name; echo ---; cat /proc/mtd", bind_ip=local_ip)
     if r.returncode != 0:
         raise RuntimeError(f"SSH to ZWRT initramfs failed: {r.stderr.decode(errors='replace')}")
     info_txt = r.stdout.decode(errors="replace")
     print(info_txt)
-    if "g7615av5" not in info_txt or "mtd7:" not in info_txt or '"ubi"' not in info_txt:
-        raise RuntimeError(f"Unexpected ZWRT initramfs board/mtd state! Aborting:\n{info_txt}")
+    # Exact geometry match, partition resolved by name (never hardcode mtd7).
+    import re as _re
+    board_line = info_txt.split("---")[0].strip()
+    m = _re.search(r'^mtd(\d+): 0d900000 00020000 "ubi"$', info_txt, _re.M)
+    k = _re.search(r'^mtd(\d+): 01000000 00020000 "kernel"$', info_txt, _re.M)
+    if board_line != "zte,g7615av5" or not m or not k:
+        raise RuntimeError(f"Unexpected ZWRT initramfs board/mtd geometry! Aborting:\n{info_txt}")
+    ubi_idx = int(m.group(1))
+    r = ssh_cmd(args.ip, f"cat /sys/class/mtd/mtd{ubi_idx}/offset /sys/class/mtd/mtd{ubi_idx}/size", bind_ip=local_ip)
+    vals = r.stdout.decode(errors="replace").split()
+    if r.returncode != 0 or len(vals) != 2 or int(vals[0]) != LEGACY_UBI_OFFSET or int(vals[1]) != LEGACY_UBI_SIZE:
+        raise RuntimeError(f"ubi geometry mismatch (offset/size {vals}); aborting before format")
 
     sysup_bytes = sysupgrade_path.read_bytes()
     sysup_sha = hashlib.sha256(sysup_bytes).hexdigest()
@@ -846,12 +857,49 @@ def run_legacy_initramfs_flow(
         raise RuntimeError(f"Upload/SHA-256 failed! rc={r.returncode}, out={out}, err={r.stderr.decode(errors='replace')}")
     print(f"[+] /tmp/sysupgrade.bin uploaded & SHA-256 verified ({sysup_sha[:16]}...)")
 
-    print("[*] Running ubidetach -m 7; ubiformat /dev/mtd7 -y; sysupgrade -n /tmp/sysupgrade.bin ...")
-    r = ssh_cmd(args.ip, "ubidetach -m 7 2>/dev/null || true; ubiformat /dev/mtd7 -y && sysupgrade -n /tmp/sysupgrade.bin", timeout=180.0, bind_ip=local_ip)
+    # Validate with the on-device checker BEFORE formatting anything.
+    r = ssh_cmd(args.ip, "sysupgrade -T /tmp/sysupgrade.bin", timeout=120.0, bind_ip=local_ip)
+    if r.returncode != 0:
+        raise RuntimeError(f"sysupgrade -T rejected the image (rc={r.returncode}); flash untouched:\n{r.stdout.decode(errors='replace')}{r.stderr.decode(errors='replace')}")
+    print("[+] sysupgrade -T passed; formatting ubi and flashing")
+    r = ssh_cmd(args.ip, f"ubidetach -m {ubi_idx} 2>/dev/null || true; ubiformat /dev/mtd{ubi_idx} -y && sysupgrade -n /tmp/sysupgrade.bin", timeout=180.0, bind_ip=local_ip)
     print(r.stdout.decode(errors="replace"))
     if r.stderr:
         print(r.stderr.decode(errors="replace"))
 
+
+
+# Audit C5: validate the image locally BEFORE any flash-touching stage,
+# and bind validation to the exact target partition geometry. Geometry
+# constants mirror firmware lib/functions/zte_layout.sh (legacy-217).
+LEGACY_UBI_OFFSET = 0x2700000
+LEGACY_UBI_SIZE = 0xD900000
+LEGACY_KERNEL_MAX = 0x1000000
+
+def precheck_sysupgrade_image(path: Path) -> None:
+    import tarfile, io
+    data = path.read_bytes()
+    try:
+        tf = tarfile.open(fileobj=io.BytesIO(data))
+        names = set(tf.getnames())
+    except Exception as e:
+        raise RuntimeError(f"sysupgrade image is not a readable tar: {e}")
+    base = "sysupgrade-zte_g7615av5"
+    for member in (f"{base}/CONTROL", f"{base}/kernel", f"{base}/root"):
+        if member not in names:
+            raise RuntimeError(f"sysupgrade image missing {member}; refusing before flash")
+    kernel = tf.extractfile(f"{base}/kernel").read()
+    root_head = tf.extractfile(f"{base}/root").read(4)
+    root_size = tf.getmember(f"{base}/root").size
+    if kernel[:4] != bytes.fromhex("d00dfeed"):
+        raise RuntimeError("kernel member is not a FIT image; refusing before flash")
+    if len(kernel) > LEGACY_KERNEL_MAX:
+        raise RuntimeError(f"kernel {len(kernel)} exceeds legacy kernel MTD {LEGACY_KERNEL_MAX}")
+    if root_head != b"hsqs":
+        raise RuntimeError("root member is not squashfs; refusing before flash")
+    if root_size > LEGACY_UBI_SIZE - 16 * 1024 * 1024:
+        raise RuntimeError(f"root {root_size} does not fit legacy ubi budget")
+    print(f"[+] Local image precheck OK (kernel {len(kernel)}, root {root_size})")
 
 def verify_permanent_zwrt(ip: str, bind_ip: str = "") -> None:
     print("\n=== [Stage 3] Waiting for permanent ZWRT boot & running selftest ===")

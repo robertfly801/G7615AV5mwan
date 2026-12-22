@@ -190,8 +190,51 @@ static int read_zxbw_state(int fd, uint32_t size, uint32_t erasesize, uint8_t st
 	return -1;
 }
 
+
+/*
+ * Audit C2 interlock: booting the stock (OEM) system while a UBI
+ * overlay layout is installed lets stock firmware format the UBI
+ * tail (plugin_data overlap), destroying the overlay with one
+ * command. OEM mode is therefore refused while any "ubi" MTD
+ * partition exists; the stock partition table must be restored
+ * first. Unknown/absent information fails closed. There is no
+ * --force escape hatch. Keep geometry constants in sync with
+ * firmware lib/functions/zte_layout.sh (check_layout_sync.py).
+ */
+static int oem_boot_safe(void)
+{
+	FILE *f = fopen("/proc/mtd", "r");
+	if (!f)
+		return 0;
+	char line[256];
+	int has_ubi = 0, has_kernel1 = 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (strstr(line, "\"ubi\""))
+			has_ubi = 1;
+		if (strstr(line, "\"kernel1\""))
+			has_kernel1 = 1;
+	}
+	fclose(f);
+	if (has_ubi) {
+		fprintf(stderr,
+			"Error: refusing OEM boot: a UBI layout is installed and stock\n"
+			"firmware would format the overlapping UBI tail, destroying the\n"
+			"overlay. Restore the stock partition table first.\n");
+		return 0;
+	}
+	if (!has_kernel1) {
+		fprintf(stderr, "Error: refusing OEM boot: no kernel1 partition found.\n");
+		return 0;
+	}
+	return 1;
+}
+
 static int write_zxbw_state(int mtd_idx, uint32_t size, uint32_t erasesize, const uint8_t state[ZXBW_TOTAL_LEN])
 {
+	/* Single ZXBW write path: interlock here covers every caller,
+	 * including the zx_bootweb_ctl symlink name. */
+	if (rd_le32(state + 8) == MODE_OEM && !oem_boot_safe())
+		return -1;
 	char dev[32];
 	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd_idx);
 	int fd = open(dev, O_RDWR);
