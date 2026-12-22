@@ -136,13 +136,17 @@ jobs:
           p = Path("package/kernel/linux/modules/fs.mk")
           s = p.read_text()
           def sub(old, new, s):
-              n = s.count(old)
-              if n != 1:
-                  raise SystemExit(f"::error::fs.mk patch: expected exactly 1 occurrence of {old!r}, found {n}")
-              return s.replace(old, new)
-          if "+kmod-fs-netfs\nendef" not in s:
-              s = sub("    +kmod-dnsresolver\nendef",
-                      "    +kmod-dnsresolver \\\n    +kmod-fs-netfs\nendef", s)
+              # Idempotent, fail-closed: conditional form exactly once -> rewrite;
+              # already-unconditional form exactly once -> pass; anything else
+              # (neither form, duplicates, both forms) is an error, never a skip.
+              n_old, n_new = s.count(old), s.count(new)
+              if n_old == 1 and n_new == 0:
+                  return s.replace(old, new)
+              if n_old == 0 and n_new == 1:
+                  return s
+              raise SystemExit(f"::error::fs.mk patch: expected exactly one of {old!r} (found {n_old}) or {new!r} (found {n_new})")
+          s = sub("    +kmod-dnsresolver\nendef",
+                  "    +kmod-dnsresolver \\\n    +kmod-fs-netfs\nendef", s)
           s = sub("FILES:=$(if $(K618),,$(LINUX_DIR)/fs/netfs/netfs.ko)",
                   "FILES:=$(LINUX_DIR)/fs/netfs/netfs.ko", s)
           s = sub("AUTOLOAD:=$(if $(K618),,$(call AutoLoad,28,netfs))",
