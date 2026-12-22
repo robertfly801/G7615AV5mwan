@@ -329,7 +329,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +#endif /* _UAPI_LINUX_ZTE_PON_H */
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -0,0 +1,9047 @@
+@@ -0,0 +1,9083 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * ZTE ZX279133 Native Optical PON Driver (npu-pon.ko, ABI v2.0)
@@ -530,6 +530,7 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +	u32 o5_stall_recoveries;
 +	u32 deactivate_cnt;
 +	u32 disable_sn_cnt;
++	unsigned long bcast_deactivate_jiffies; /* F3-12 first broadcast */
 +	u8 last_loid_auth_status;
 +	u16 last_omcc_onu_id;
 +	u32 last_ugem_c4;
@@ -2376,7 +2377,30 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +			break;
 +
 +		case 0x05: /* Deactivate_ONU-ID */
++			/*
++			 * Audit F3-12: unlike Disable_Serial_Number below,
++			 * Deactivate carries no MIC we can verify here (the
++			 * MIC key state differs per OLT and a zero MIC is
++			 * seen in the field), so do not invent a MIC check
++			 * that could break a legitimate deactivation. A
++			 * unicast deactivate for our own ONU-ID is acted on
++			 * at once; a broadcast (0x3ff) one must repeat
++			 * within 10 s, so a single stray/misconfigured
++			 * broadcast cannot bounce every ONU on the PON.
++			 * OLTs that deactivate by broadcast send it
++			 * repeatedly, so the second copy lands quickly.
++			 */
++			if (msg_onu_id == 0x3ff &&
++			    (!pon->bcast_deactivate_jiffies ||
++			     time_after(jiffies,
++					pon->bcast_deactivate_jiffies + 10 * HZ))) {
++				pon->bcast_deactivate_jiffies = jiffies;
++				dev_warn_ratelimited(pon->dev,
++					"SG351 PON: broadcast Deactivate_ONU-ID, waiting for a repeat within 10s\n");
++				break;
++			}
 +			if (msg_onu_id == pon->pon_onu_id || msg_onu_id == 0x3ff) {
++				pon->bcast_deactivate_jiffies = 0;
 +				pon->deactivate_cnt++;
 +				dev_warn_ratelimited(pon->dev,
 +					"SG351 PON: OLT Deactivate_ONU-ID (onu_id=%u, cnt=%u, omci_rx=%u, omci_tx=%u, loid_auth=0x%02x)\n",
@@ -6164,6 +6188,18 @@ Subject: [PATCH] net: zte: add native ZX279133 optical PON driver and /dev/zte-p
 +					(mode == ZTE_PON_MODE_10GEPON_ASYM) ?
 +					(readl(pon->pon_base + 0x200804) != 0U) :
 +					true;
++				/*
++				 * Audit F3-07: 10G-EPON symmetric is deliberately
++				 * NOT covered. SYM uses a different register
++				 * block (0x1cxxxx, e.g. RegAck at 0x1c01c4) than
++				 * ASYM/EPON (0x180xxx, RegAck 0x180158), and the
++				 * SYM offsets of the stall counters read below
++				 * (0x18014c/0x180154/0x180160) and of the DS-sync
++				 * bit are not established. Guessing them could
++				 * soft-reset a healthy SYM link or never fire.
++				 * Until SYM counters are measured on hardware,
++				 * LuCI warns that SYM has no stall recovery.
++				 */
 +				bool epon_watchdog_ok =
 +					(mode == ZTE_PON_MODE_10GEPON_ASYM ||
 +					 mode == ZTE_PON_MODE_EPON) &&

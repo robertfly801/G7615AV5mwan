@@ -219,6 +219,10 @@ bool zte_read_bosa_ddm_raw(int bus_override, uint8_t a2_60[10], int *bus_out);
 
 /* Mode / tuning helpers */
 uint8_t zte_mode_from_str(const char *s);
+/* Strict parsers (audit F3-06): false on an unknown token, no fallback. */
+bool zte_mode_parse(const char *s, uint8_t *mode_out);
+bool zte_tx_mode_parse(const char *s, uint8_t *mode_out);
+bool zte_ik_mode_parse(const char *s, uint8_t *mode_out);
 const char *zte_mode_to_str(uint8_t mode);
 bool zte_mode_is_epon(uint8_t mode);
 uint8_t zte_tx_mode_from_str(const char *s);
@@ -359,6 +363,14 @@ struct zte_uci_cfg {
 	 */
 	char fttr_loid[28];
 	char fttr_loid_passwd[16];
+	/*
+	 * Audit F3-06 fail-closed: an unknown enum or an overlong field
+	 * sets cfg_invalid (first offending option name only, never its
+	 * value) and zte_load_uci_cfg forces enabled=false, so no
+	 * caller can light the laser from a misparsed config.
+	 */
+	bool cfg_invalid;
+	char cfg_error_field[32];
 };
 
 const char *zte_get_net_cfg_path(void);

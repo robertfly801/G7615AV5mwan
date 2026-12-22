@@ -21,12 +21,26 @@ ensure_mesh_secrets() {
 	fi
 	if [ "$changed" -eq 1 ]; then
 		uci -q commit zte_mesh
-		chmod 0600 /etc/config/zte_mesh 2>/dev/null || true
 	fi
+	# Audit F3-09: the file holds mesh_token/mesh_key, so tighten
+	# its mode on every start -- a sysupgrade-kept or hand-edited
+	# config may have come back world-readable.
+	[ -f /etc/config/zte_mesh ] && chmod 0600 /etc/config/zte_mesh 2>/dev/null || true
 }
 
 recover_interrupted_transactions() {
 	local net_restored=0
+
+	# Audit F3-09: fronthaul takeover transaction (zte-meshd.uc
+	# apply_local_wireless). A pending marker at init time means
+	# the apply died mid-takeover: restore the pre-takeover
+	# wireless config whole, never a half-applied mix.
+	if [ -f /etc/zte-mesh-takeover-pending ] && [ -f /etc/zte-mesh-takeover-wireless.bak ]; then
+		mv -f /etc/zte-mesh-takeover-wireless.bak /etc/config/wireless
+		rm -f /etc/zte-mesh-takeover-pending
+		logger -t zte-meshd -p daemon.warn "recovered interrupted fronthaul takeover; wireless config restored"
+		/sbin/wifi reload >/dev/null 2>&1 &
+	fi
 
 	# Crash-safe recovery for interrupted 60s Agent IP-switch onboarding (D-020)
 	if [ -f /etc/zte-mesh-net-pending ] && [ -d /etc/zte-mesh-net.bak ]; then
@@ -80,6 +94,8 @@ mesh_cleanup_interfaces() {
 
 start_service() {
 	local enabled
+	# Audit F3-09: tighten secrets mode even when mesh is disabled.
+	[ -f /etc/config/zte_mesh ] && chmod 0600 /etc/config/zte_mesh 2>/dev/null || true
 	recover_interrupted_transactions
 
 	enabled="$(uci -q get zte_mesh.global.enabled)"
@@ -91,13 +107,13 @@ start_service() {
 	ensure_mesh_secrets
 
 	procd_open_instance "transport"
-	procd_set_param command /usr/libexec/zte-mesh/zte-mesh-transport
-	procd_set_param respawn 3600 3 5
+	procd_set_param command /usr/libexec/zte-respawn-guard zte-mesh-transport -- /usr/libexec/zte-mesh/zte-mesh-transport
+	procd_set_param respawn 3600 5 5
 	procd_close_instance
 
 	procd_open_instance "controller"
-	procd_set_param command /usr/bin/ucode /usr/sbin/zte-meshd
-	procd_set_param respawn 3600 3 5
+	procd_set_param command /usr/libexec/zte-respawn-guard zte-meshd -- /usr/bin/ucode /usr/sbin/zte-meshd
+	procd_set_param respawn 3600 5 5
 	procd_close_instance
 }
 

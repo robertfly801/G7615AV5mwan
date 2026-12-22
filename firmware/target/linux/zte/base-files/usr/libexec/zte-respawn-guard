@@ -1,0 +1,81 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Audit F3-08/F3-11: unified respawn accounting for the ZTE daemons.
+#
+# procd respawn alone gives up silently after its retry budget.
+# This guard wraps the daemon command (procd still owns respawn:
+# every service uses "respawn 3600 5 5"), counts consecutive fast
+# exits, and at the budget writes a marker that survives the
+# daemon's death and logs an alert. Optional ZTE_RESPAWN_ALERT_CMD
+# (set by the init script, never from UCI) runs at the budget --
+# zte-pond uses it to darken the upstream laser when nobody is
+# left to answer OMCI/OAM.
+#
+# Usage: zte-respawn-guard <name> -- <command> [args...]
+# Markers: /tmp/zte-respawn/<name>.alert (count + epoch of last exit)
+# A run lasting >= 300 s, or a stop signal, resets the count and
+# clears the marker: the service demonstrably recovered.
+
+name="$1"
+[ -n "$name" ] || exit 2
+shift
+[ "$1" = "--" ] && shift
+[ $# -ge 1 ] || exit 2
+
+dir="/tmp/zte-respawn"
+mkdir -p "$dir" 2>/dev/null || true
+count_file="$dir/$name.count"
+alert_file="$dir/$name.alert"
+fast_limit=5
+fast_secs=120
+healthy_secs=300
+
+stopping=0
+child=""
+forward_stop() {
+	stopping=1
+	[ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+}
+trap forward_stop TERM INT
+
+start="$(date +%s 2>/dev/null || echo 0)"
+"$@" &
+child=$!
+wait "$child"
+rc=$?
+# A trapped signal interrupts wait; reap the child for real.
+while kill -0 "$child" 2>/dev/null; do
+	wait "$child"
+	rc=$?
+done
+end="$(date +%s 2>/dev/null || echo 0)"
+dur=$((end - start))
+[ "$dur" -lt 0 ] && dur=0
+
+if [ "$stopping" -eq 1 ]; then
+	exit 0
+fi
+
+count=0
+[ -f "$count_file" ] && count="$(cat "$count_file" 2>/dev/null || echo 0)"
+case "$count" in *[!0-9]*|'') count=0 ;; esac
+
+if [ "$dur" -ge "$healthy_secs" ]; then
+	count=0
+	rm -f "$alert_file"
+elif [ "$dur" -lt "$fast_secs" ]; then
+	count=$((count + 1))
+fi
+printf '%s\n' "$count" > "$count_file" 2>/dev/null || true
+
+if [ "$count" -ge "$fast_limit" ]; then
+	printf 'service=%s fast_exits=%s last_exit_epoch=%s last_rc=%s\n' \
+		"$name" "$count" "$end" "$rc" > "$alert_file" 2>/dev/null || true
+	logger -t zte-respawn-guard -p daemon.err \
+		"$name exited fast $count times in a row (rc=$rc); procd respawn budget reached, see $alert_file" 2>/dev/null || true
+	if [ -n "$ZTE_RESPAWN_ALERT_CMD" ]; then
+		eval "$ZTE_RESPAWN_ALERT_CMD" >/dev/null 2>&1 || true
+	fi
+fi
+
+exit "$rc"

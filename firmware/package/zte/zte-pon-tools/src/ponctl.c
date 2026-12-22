@@ -1483,7 +1483,15 @@ static int cmd_apply(const char *dev_path, const char *pon_cfg_path,
 	/* Apply custom PON MAC (or restore factory MAC if cleared) before link init */
 	(void)apply_pon_netdev_mac(&fac, &ucfg, true, &mac_changed);
 
-	kcfg.pon_mode = override_mode ? zte_mode_from_str(override_mode) : ucfg.pon_mode;
+	if (override_mode && !zte_mode_parse(override_mode, &kcfg.pon_mode)) {
+		fprintf(stderr, "zte-ponctl: unknown PON mode '%s'; refusing to apply\n",
+			override_mode);
+		zte_secure_zero(&fac, sizeof(fac));
+		zte_secure_zero(&ucfg, sizeof(ucfg));
+		return 1;
+	}
+	if (!override_mode)
+		kcfg.pon_mode = ucfg.pon_mode;
 	kcfg.flags = ZTE_PON_CFG_F_SET_MODE | ZTE_PON_CFG_F_SET_TUNING;
 	if (force_reinit)
 		kcfg.flags |= ZTE_PON_CFG_F_FORCE_REINIT;

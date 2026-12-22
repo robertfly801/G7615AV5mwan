@@ -231,6 +231,11 @@ static void apply_live_iface_mac(const char *ifname, const uint8_t mac[6])
 
 static void log_cfg_warnings(struct zte_pond_ctx *ctx)
 {
+	if (ctx->cfg.cfg_invalid)
+		zte_pond_log_event_prio(
+			ctx, LOG_ERR, "config",
+			"ERROR: invalid PON option '%s'; PON disabled until it is fixed (audit F3-06)",
+			ctx->cfg.cfg_error_field);
 	if (ctx->cfg.enh_psk_invalid)
 		zte_pond_log_event_prio(
 			ctx, LOG_WARNING, "security",
@@ -239,6 +244,24 @@ static void log_cfg_warnings(struct zte_pond_ctx *ctx)
 		zte_pond_log_event_prio(
 			ctx, LOG_WARNING, "config",
 			"WARNING: invalid macaddr ignored (must be unicast XX:XX:XX:XX:XX:XX); using factory MAC");
+}
+
+/*
+ * Audit F3-08: explicitly darken the upstream laser. Closing the
+ * device fd alone leaves the kernel PON registered and lit with
+ * nobody answering OMCI/OAM.
+ */
+static void pon_stop_laser(struct zte_pond_ctx *ctx)
+{
+	struct zte_pon_config kcfg;
+
+	if (ctx->pon_fd < 0)
+		return;
+	memset(&kcfg, 0, sizeof(kcfg));
+	kcfg.flags = ZTE_PON_CFG_F_STOP_LASER;
+	if (ioctl(ctx->pon_fd, ZTE_PON_IOC_SET_CONFIG, &kcfg) < 0)
+		zte_pond_log_event_prio(ctx, LOG_WARNING, "lifecycle",
+			"STOP_LASER ioctl failed: %s", strerror(errno));
 }
 
 static void ensure_parent_dir(const char *path)
@@ -2078,6 +2101,7 @@ int main(int argc, char **argv)
 		} else if (!ctx->cfg.enabled &&
 			   (ctx->pon_fd >= 0 || ctx->oam_fd >= 0)) {
 			if (ctx->pon_fd >= 0) {
+				pon_stop_laser(ctx);
 				close(ctx->pon_fd);
 				ctx->pon_fd = -1;
 			}
@@ -2281,6 +2305,7 @@ int main(int argc, char **argv)
 	if (ctx->pon_fd >= 0) {
 		if (!zte_mode_is_epon(ctx->cfg.pon_mode))
 			(void)zte_peers_sync(ctx->pon_fd, true);
+		pon_stop_laser(ctx);
 		close(ctx->pon_fd);
 	}
 

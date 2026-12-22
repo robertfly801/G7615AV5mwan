@@ -461,6 +461,15 @@ sanitize_pon_uci_mode() {
 	local raw_mode="" want_mode=""
 	raw_mode="$(uci -q get pon.main.mode || true)"
 	[ -n "$raw_mode" ] || return 0
+	# Audit F3-06: an UNKNOWN mode token is a typo, not a legacy
+	# value to clamp: refuse bring-up (caller quiesces) instead of
+	# silently rewriting it to a supported mode and lighting the
+	# laser in the wrong protocol. A known mode the optics do not
+	# support keeps the existing clamp+log behaviour below.
+	if ! parse_known_pon_mode "$raw_mode" >/dev/null; then
+		logger -t zte-pond -p daemon.err "Unknown PON mode '$raw_mode' in pon.main.mode; refusing PON bring-up (fix the mode, laser stays dark)" 2>/dev/null || true
+		return 1
+	fi
 	if is_pon_mode_supported "$raw_mode"; then
 		return 0
 	fi
@@ -607,7 +616,7 @@ orchestrate_pon_bringup() {
 	local pon_dev="$1" is_reload="${2:-0}" drv_id="" want_id=""
 
 	if has_defer_tx_until_configured; then
-		sanitize_pon_uci_mode
+		sanitize_pon_uci_mode || return 1
 		prepare_pon_mode_switch "$pon_dev"
 		if [ -x /usr/sbin/zte-ponctl ]; then
 			if ! /usr/sbin/zte-ponctl apply --require-sn >/dev/null 2>&1; then
@@ -630,7 +639,7 @@ orchestrate_pon_bringup() {
 		# Dual-BoB combo boards (e.g. G7615AV5 AC1T GN28L95 + GN25L95):
 		# Quiesce lasers/workqueue first, complete & settle both BoBs' I2C
 		# calibration/CML self-heal BEFORE switching PON_SERDES and unlocking CDR.
-		sanitize_pon_uci_mode
+		sanitize_pon_uci_mode || return 1
 		prepare_pon_mode_switch "$pon_dev"
 		if [ -x /usr/sbin/zte-ponctl ] && { [ ! -s "$CALIB_STATE" ] || \
 		   [ "$(driver_pon_mode_id || true)" != "$(pon_mode_to_id "$(uci -q get pon.main.mode || echo xgpon)")" ]; }; then
@@ -653,7 +662,7 @@ orchestrate_pon_bringup() {
 		if [ ! -s "$CALIB_STATE" ]; then
 			ensure_bosa_calibration
 		fi
-		sanitize_pon_uci_mode
+		sanitize_pon_uci_mode || return 1
 		ensure_bosa_calibration
 
 		local was_uninit=0
@@ -707,7 +716,10 @@ start_service() {
 
 	pon_dev="$(find_pon_netdev 2>/dev/null || echo pon)"
 
-	orchestrate_pon_bringup "$pon_dev" 0 || return 0
+	if ! orchestrate_pon_bringup "$pon_dev" 0; then
+		pon_optical_quiesce "$pon_dev"
+		return 0
+	fi
 
 	sync_npu_pon_initial_mode 1
 
@@ -716,8 +728,12 @@ start_service() {
 
 	mkdir -p /var/run
 	procd_open_instance
-	procd_set_param command "$PROG" -c /etc/config/pon -d /dev/zte-pon -s /var/run/zte-pond.sock
-	procd_set_param respawn 3600 2 5
+	# Audit F3-08/F3-11: unified respawn; when the budget is
+	# exhausted the guard darkens the laser (nobody is left to
+	# answer OMCI/OAM) and leaves /tmp/zte-respawn/zte-pond.alert.
+	procd_set_param command /usr/libexec/zte-respawn-guard zte-pond -- "$PROG" -c /etc/config/pon -d /dev/zte-pon -s /var/run/zte-pond.sock
+	procd_set_param env ZTE_RESPAWN_ALERT_CMD="/usr/sbin/zte-ponctl stop"
+	procd_set_param respawn 3600 5 5
 	procd_set_param stderr 1
 	procd_close_instance
 }
@@ -726,11 +742,17 @@ stop_service() {
 	local pon_dev
 
 	has_pon_hardware || return 0
-	if ! pon_master_enabled; then
+	pon_dev="$(find_pon_netdev 2>/dev/null || echo pon)"
+	# Audit F3-08: an explicit stop darkens the laser regardless
+	# of pon.main.enabled. enabled only decides whether start /
+	# reboot brings PON up again; it no longer makes stop a no-op
+	# that leaves the kernel registered and lit with no daemon.
+	if pon_master_enabled; then
+		logger -t zte-pond -p daemon.warn "zte-pond stopped: laser quiesced; pon.main.enabled is still 1, so start/reboot will bring PON up again (set enabled=0 to keep it dark)" 2>/dev/null || true
+	else
 		sync_npu_pon_initial_mode 0
-		pon_dev="$(find_pon_netdev 2>/dev/null || echo pon)"
-		pon_optical_quiesce "$pon_dev"
 	fi
+	pon_optical_quiesce "$pon_dev"
 }
 
 reload_service() {
@@ -750,7 +772,11 @@ reload_service() {
 		modprobe npu-pon disable_tx=0 >/dev/null 2>&1 || true
 		pon_dev="$(find_pon_netdev 2>/dev/null || echo pon)"
 	fi
-	orchestrate_pon_bringup "$pon_dev" 1 || return 0
+	if ! orchestrate_pon_bringup "$pon_dev" 1; then
+		stop
+		pon_optical_quiesce "$pon_dev"
+		return 0
+	fi
 	sync_npu_pon_initial_mode 1
 	if pgrep -f '/usr/sbin/zte-pond' >/dev/null 2>&1; then
 		procd_send_signal zte-pond '*' HUP 2>/dev/null || restart

@@ -76,7 +76,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +obj-$(CONFIG_MFD_ZX279201)		+= zx279201.o
 --- /dev/null
 +++ b/drivers/mfd/zx279201.c
-@@ -0,0 +1,1392 @@
+@@ -0,0 +1,1427 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (C) 2026 Enceka <enceka@yeah.net> */
 +#include <linux/bitfield.h>
@@ -370,8 +370,12 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +		return -EPERM;
 +	if (copy_from_user(&request, buf, sizeof(request)))
 +		return -EFAULT;
++	/* reserved[0]: explicit switch-on acknowledging a forced-off
++	 * (audit F3-03). Feed renewals leave it 0 and still get
++	 * -ETIMEDOUT after an expiry. reserved[1] stays must-be-zero.
++	 */
 +	if (request.bus || request.mode || get_unaligned_be32(request.address) ||
-+	    request.reserved[0] || request.reserved[1])
++	    request.reserved[0] > 1 || request.reserved[1])
 +		return -EINVAL;
 +	ms = get_unaligned_be32(request.data);
 +	if (ms)
@@ -385,10 +389,11 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +	} else if (!ms) {
 +		zx201_laser_lease_ms = 0;
 +		cancel_delayed_work(&zx201_laser_lease_work);
-+	} else if (zx201_laser_forced_off) {
++	} else if (zx201_laser_forced_off && !request.reserved[0]) {
 +		ret = -ETIMEDOUT;
 +	} else {
 +		/* The lease holder owns the laser: closing its fd turns it off. */
++		zx201_laser_forced_off = false;
 +		zx201_laser_owner = file;
 +		zx201_laser_lease_ms = ms;
 +		zx201_laser_lease_deadline = jiffies + msecs_to_jiffies(ms);
@@ -440,7 +445,29 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +		ret = -ENETDOWN;
 +	else if (write) {
 +		u32 wval = get_unaligned_be32(request.data);
++		bool lighting =
++			(reg == ZX201_MINIOLT_TX_DIS_REG &&
++			 !(wval & ZX201_MINIOLT_TX_DIS_BIT)) ||
++			(reg == ZX201_GPON_DTX_TX_CFG &&
++			 !(wval & ZX201_GPON_PONDIS_SOFT));
++		bool darkening =
++			(reg == ZX201_MINIOLT_TX_DIS_REG &&
++			 (wval & ZX201_MINIOLT_TX_DIS_BIT)) ||
++			(reg == ZX201_GPON_DTX_TX_CFG &&
++			 (wval & ZX201_GPON_PONDIS_SOFT));
 +
++		/*
++		 * Audit F3-04: a lighting write must not steal the laser
++		 * from its lease owner (the thief's close() would then
++		 * darken the owner's laser). Darkening stays allowed for
++		 * anyone -- switching a laser off is fail-safe -- but it
++		 * is reported to an armed owner as a forced-off.
++		 */
++		if (lighting && zx201_laser_owner &&
++		    zx201_laser_owner != file) {
++			ret = -EBUSY;
++			goto out_stats;
++		}
 +		if (reg == ZX201_GPIO_OUT_REG)
 +			ret = regmap_update_bits(zx201_miniolt_map, reg,
 +						 ZX201_UX3326_RST_N_BIT,
@@ -451,14 +478,21 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +						 wval & ZX201_MINIOLT_TX_DIS_BIT);
 +		else
 +			ret = regmap_write(zx201_miniolt_map, reg, wval);
-+		if (!ret && reg == ZX201_MINIOLT_TX_DIS_REG &&
-+		    (wval & ZX201_MINIOLT_TX_DIS_BIT)) {
++		if (!ret && darkening) {
++			if (zx201_laser_owner && zx201_laser_owner != file &&
++			    zx201_laser_lease_ms) {
++				zx201_laser_forced_off = true;
++				pr_warn("zx279201: laser darkened by a non-owner, "
++					"1490nm laser forced off\n");
++			}
 +			zx201_laser_forget_locked();
-+		} else if (!ret && (reg == ZX201_MINIOLT_TX_DIS_REG ||
-+				    (reg == ZX201_GPON_DTX_TX_CFG &&
-+				     !(wval & ZX201_GPON_PONDIS_SOFT)))) {
-+			/* This fd switched the laser on: it owns it now. */
-+			zx201_laser_owner = file;
++		} else if (!ret && lighting) {
++			/* Unowned laser lit by this fd: it owns it now, so
++			 * closing the fd still darkens it. An existing owner
++			 * (checked above) is never replaced here.
++			 */
++			if (!zx201_laser_owner)
++				zx201_laser_owner = file;
 +			zx201_laser_forced_off = false;
 +		}
 +	}
@@ -470,6 +504,7 @@ Subject: [PATCH] mfd: add ZTE ZX279201 companion switch management driver
 +				ret = -EFAULT;
 +		}
 +	}
++out_stats:
 +	if (ret)
 +		zx201_miniolt_stats.errors++;
 +	zx201_miniolt_stats.last_reg = reg;

@@ -602,27 +602,46 @@ void zte_hmac_sha256(const uint8_t *key, size_t key_len,
 }
 
 /* --- Mode & Enum String Mapping --- */
+bool zte_mode_parse(const char *s, uint8_t *mode_out)
+{
+	uint8_t mode;
+
+	if (!s || !*s)
+		return false;
+	if (!strcasecmp(s, "xgpon") || !strcasecmp(s, "10gpon") ||
+	    !strcasecmp(s, "xg-pon") || !strcmp(s, "7"))
+		mode = ZTE_PON_MODE_XGPON;
+	else if (!strcasecmp(s, "xgspon") || !strcasecmp(s, "xgs-pon") ||
+		 !strcmp(s, "8"))
+		mode = ZTE_PON_MODE_XGSPON;
+	else if (!strcasecmp(s, "gpon") || !strcasecmp(s, "2.5g-gpon") ||
+		 !strcmp(s, "6"))
+		mode = ZTE_PON_MODE_GPON;
+	else if (!strcasecmp(s, "10gepon") || !strcasecmp(s, "10gepon_asym") ||
+		 !strcasecmp(s, "10gepon-asym") || !strcasecmp(s, "xepon") ||
+		 !strcasecmp(s, "epon-10g") || !strcmp(s, "1"))
+		mode = ZTE_PON_MODE_10GEPON_ASYM;
+	else if (!strcasecmp(s, "10gepon_sym") ||
+		 !strcasecmp(s, "10gepon-sym") || !strcmp(s, "4"))
+		mode = ZTE_PON_MODE_10GEPON_SYM;
+	else if (!strcasecmp(s, "epon") || !strcasecmp(s, "epon-1g") ||
+		 !strcasecmp(s, "1gepon") || !strcmp(s, "0"))
+		mode = ZTE_PON_MODE_EPON;
+	else
+		return false;
+	if (mode_out)
+		*mode_out = mode;
+	return true;
+}
+
+/* Legacy wrapper: unknown tokens fall back to XGPON. Config loading
+ * and ponctl mode overrides use zte_mode_parse() and fail closed.
+ */
 uint8_t zte_mode_from_str(const char *s)
 {
-	if (!s || !*s)
-		return ZTE_PON_MODE_XGPON;
-	if (!strcasecmp(s, "xgpon") || !strcasecmp(s, "10gpon") || !strcmp(s, "7"))
-		return ZTE_PON_MODE_XGPON;
-	if (!strcasecmp(s, "xgspon") || !strcmp(s, "8"))
-		return ZTE_PON_MODE_XGSPON;
-	if (!strcasecmp(s, "gpon") || !strcmp(s, "6"))
-		return ZTE_PON_MODE_GPON;
-	if (!strcasecmp(s, "10gepon") || !strcasecmp(s, "10gepon_asym") ||
-	    !strcasecmp(s, "10gepon-asym") || !strcasecmp(s, "xepon") ||
-	    !strcasecmp(s, "epon-10g") || !strcmp(s, "1"))
-		return ZTE_PON_MODE_10GEPON_ASYM;
-	if (!strcasecmp(s, "10gepon_sym") || !strcasecmp(s, "10gepon-sym") ||
-	    !strcmp(s, "4"))
-		return ZTE_PON_MODE_10GEPON_SYM;
-	if (!strcasecmp(s, "epon") || !strcasecmp(s, "epon-1g") ||
-	    !strcasecmp(s, "1gepon") || !strcmp(s, "0"))
-		return ZTE_PON_MODE_EPON;
-	return ZTE_PON_MODE_XGPON;
+	uint8_t mode;
+
+	return zte_mode_parse(s, &mode) ? mode : ZTE_PON_MODE_XGPON;
 }
 
 const char *zte_mode_to_str(uint8_t mode)
@@ -651,23 +670,39 @@ bool zte_mode_is_epon(uint8_t mode)
 	       mode == ZTE_PON_MODE_10GEPON_SYM;
 }
 
+bool zte_tx_mode_parse(const char *s, uint8_t *mode_out)
+{
+	uint8_t mode;
+
+	if (!s || !*s)
+		return false;
+	if (!strcasecmp(s, "dual_auto") || !strcasecmp(s, "auto") ||
+	    !strcmp(s, "5"))
+		mode = 5;
+	else if (!strcasecmp(s, "idm48") || !strcasecmp(s, "idm") ||
+		 !strcmp(s, "0"))
+		mode = 0;
+	else if (!strcasecmp(s, "idm44") || !strcasecmp(s, "idm64") ||
+		 !strcmp(s, "1"))
+		mode = 1;
+	else if (!strcasecmp(s, "lp") || !strcmp(s, "2"))
+		mode = 2;
+	else if (!strcasecmp(s, "lp_oem") || !strcmp(s, "3"))
+		mode = 3;
+	else if (!strcasecmp(s, "lp_raw") || !strcmp(s, "4"))
+		mode = 4;
+	else
+		return false;
+	if (mode_out)
+		*mode_out = mode;
+	return true;
+}
+
 uint8_t zte_tx_mode_from_str(const char *s)
 {
-	if (!s || !*s)
-		return 5;
-	if (!strcasecmp(s, "dual_auto") || !strcasecmp(s, "auto") || !strcmp(s, "5"))
-		return 5;
-	if (!strcasecmp(s, "idm48") || !strcasecmp(s, "idm") || !strcmp(s, "0"))
-		return 0;
-	if (!strcasecmp(s, "idm44") || !strcasecmp(s, "idm64") || !strcmp(s, "1"))
-		return 1;
-	if (!strcasecmp(s, "lp") || !strcmp(s, "2"))
-		return 2;
-	if (!strcasecmp(s, "lp_oem") || !strcmp(s, "3"))
-		return 3;
-	if (!strcasecmp(s, "lp_raw") || !strcmp(s, "4"))
-		return 4;
-	return 5;
+	uint8_t mode;
+
+	return zte_tx_mode_parse(s, &mode) ? mode : 5;
 }
 
 const char *zte_tx_mode_to_str(uint8_t mode)
@@ -689,19 +724,33 @@ const char *zte_tx_mode_to_str(uint8_t mode)
 	}
 }
 
+bool zte_ik_mode_parse(const char *s, uint8_t *mode_out)
+{
+	uint8_t mode;
+
+	if (!s || !*s)
+		return false;
+	if (!strcasecmp(s, "immediate") || !strcmp(s, "0"))
+		mode = ZTE_PON_IK_IMMEDIATE;
+	else if (!strcasecmp(s, "after_next_tx") ||
+		 !strcasecmp(s, "after_resp") || !strcmp(s, "1"))
+		mode = ZTE_PON_IK_AFTER_NEXT_TX;
+	else if (!strcasecmp(s, "after_two_tx") ||
+		 !strcasecmp(s, "after_avc") || !strcmp(s, "2"))
+		mode = ZTE_PON_IK_AFTER_TWO_TX;
+	else
+		return false;
+	if (mode_out)
+		*mode_out = mode;
+	return true;
+}
+
 uint8_t zte_ik_mode_from_str(const char *s)
 {
-	if (!s || !*s)
-		return ZTE_PON_IK_AFTER_NEXT_TX;
-	if (!strcasecmp(s, "immediate") || !strcmp(s, "0"))
-		return ZTE_PON_IK_IMMEDIATE;
-	if (!strcasecmp(s, "after_next_tx") || !strcasecmp(s, "after_resp") ||
-	    !strcmp(s, "1"))
-		return ZTE_PON_IK_AFTER_NEXT_TX;
-	if (!strcasecmp(s, "after_two_tx") || !strcasecmp(s, "after_avc") ||
-	    !strcmp(s, "2"))
-		return ZTE_PON_IK_AFTER_TWO_TX;
-	return ZTE_PON_IK_AFTER_NEXT_TX;
+	uint8_t mode;
+
+	return zte_ik_mode_parse(s, &mode) ? mode :
+		ZTE_PON_IK_AFTER_NEXT_TX;
 }
 
 const char *zte_ik_mode_to_str(uint8_t mode)
@@ -2151,16 +2200,54 @@ static void parse_enh_psk_opt(struct zte_uci_cfg *cfg, const char *val)
 	}
 }
 
+/*
+ * Audit F3-06: mark the config invalid without ever logging the
+ * offending value (LOID passwords and friends stay out of the log).
+ */
+static void cfg_mark_invalid(struct zte_uci_cfg *cfg, const char *key,
+			     const char *reason)
+{
+	fprintf(stderr, "[uci] invalid pon option '%s': %s; "
+		"PON stays disabled until it is fixed\n", key, reason);
+	if (!cfg->cfg_invalid) {
+		cfg->cfg_invalid = true;
+		snprintf(cfg->cfg_error_field, sizeof(cfg->cfg_error_field),
+			 "%s", key);
+	}
+}
+
+/* Copy only if the whole value fits the protocol limit; no truncation. */
+static bool cfg_copy_field(struct zte_uci_cfg *cfg, const char *key,
+			   char *dst, size_t dst_sz, size_t max_len,
+			   const char *val)
+{
+	if (strlen(val) > max_len || strlen(val) >= dst_sz) {
+		cfg_mark_invalid(cfg, key, "value too long");
+		return false;
+	}
+	snprintf(dst, dst_sz, "%s", val);
+	return true;
+}
+
 static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 				 const char *val, bool only_if_empty)
 {
 	if (!strcmp(key, "enabled")) {
 		if (!only_if_empty || !cfg->enabled_set) {
-			cfg->enabled = (val[0] != '\0' &&
-					strcmp(val, "0") != 0 &&
-					strcasecmp(val, "false") != 0 &&
-					strcasecmp(val, "no") != 0 &&
-					strcasecmp(val, "off") != 0);
+			if (!strcmp(val, "1") || !strcasecmp(val, "true") ||
+			    !strcasecmp(val, "yes") || !strcasecmp(val, "on") ||
+			    !strcasecmp(val, "enabled"))
+				cfg->enabled = true;
+			else if (!*val || !strcmp(val, "0") ||
+				 !strcasecmp(val, "false") ||
+				 !strcasecmp(val, "no") ||
+				 !strcasecmp(val, "off") ||
+				 !strcasecmp(val, "disabled"))
+				cfg->enabled = false;
+			else {
+				cfg->enabled = false;
+				cfg_mark_invalid(cfg, key, "unknown boolean");
+			}
 			cfg->enabled_set = true;
 		}
 	} else if ((!strcmp(key, "led") || !strcmp(key, "led_los") ||
@@ -2173,14 +2260,20 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 		else
 			cfg->led_los = 0U;
 	} else if (!strcmp(key, "mode") && *val && (!only_if_empty || !cfg->mode_str[0])) {
-		snprintf(cfg->mode_str, sizeof(cfg->mode_str), "%s", val);
-		cfg->pon_mode = zte_mode_from_str(val);
+		uint8_t mode;
+
+		if (!zte_mode_parse(val, &mode))
+			cfg_mark_invalid(cfg, key, "unknown PON mode");
+		else if (cfg_copy_field(cfg, key, cfg->mode_str,
+					sizeof(cfg->mode_str),
+					sizeof(cfg->mode_str) - 1, val))
+			cfg->pon_mode = mode;
 	} else if ((!strcmp(key, "device") || !strcmp(key, "netdev") ||
 		    !strcmp(key, "pon_netdev")) && *val) {
-		snprintf(cfg->netdev, sizeof(cfg->netdev), "%s", val);
+		cfg_copy_field(cfg, key, cfg->netdev, sizeof(cfg->netdev), 15, val);
 	} else if ((!strcmp(key, "serial_number") || !strcmp(key, "sn")) && *val &&
 		   (!only_if_empty || !cfg->sn[0])) {
-		snprintf(cfg->sn, sizeof(cfg->sn), "%s", val);
+		cfg_copy_field(cfg, key, cfg->sn, sizeof(cfg->sn), sizeof(cfg->sn) - 1, val);
 	} else if ((!strcmp(key, "macaddr") || !strcmp(key, "pon_mac")) && *val &&
 		   (!only_if_empty || !cfg->pon_mac_set)) {
 		uint8_t mac[6];
@@ -2197,42 +2290,56 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 		}
 	} else if ((!strcmp(key, "registration_id") || !strcmp(key, "regid")) &&
 		   *val && (!only_if_empty || !cfg->regid[0])) {
-		snprintf(cfg->regid, sizeof(cfg->regid), "%s", val);
+		cfg_copy_field(cfg, key, cfg->regid, sizeof(cfg->regid), sizeof(cfg->regid) - 1, val);
 	} else if (!strcmp(key, "loid") && *val && (!only_if_empty || !cfg->loid[0])) {
-		snprintf(cfg->loid, sizeof(cfg->loid), "%s", val);
+		cfg_copy_field(cfg, key, cfg->loid, sizeof(cfg->loid), 24, val);
 	} else if ((!strcmp(key, "loid_password") || !strcmp(key, "loid_passwd")) &&
 		   *val && (!only_if_empty || !cfg->loid_passwd[0])) {
-		snprintf(cfg->loid_passwd, sizeof(cfg->loid_passwd), "%s", val);
+		cfg_copy_field(cfg, key, cfg->loid_passwd, sizeof(cfg->loid_passwd), 12, val);
 	} else if (!strcmp(key, "omci_tx_mode") && *val &&
 		   (!only_if_empty || !cfg->omci_tx_mode_set)) {
-		cfg->omci_tx_mode = zte_tx_mode_from_str(val);
-		cfg->omci_tx_mode_set = true;
+		uint8_t tx_mode;
+
+		if (!zte_tx_mode_parse(val, &tx_mode))
+			cfg_mark_invalid(cfg, key, "unknown OMCI TX mode");
+		else {
+			cfg->omci_tx_mode = tx_mode;
+			cfg->omci_tx_mode_set = true;
+		}
 	} else if (!strcmp(key, "omci_ik_mode") && *val &&
 		   (!only_if_empty || !cfg->omci_ik_mode_set)) {
-		cfg->omci_ik_mode = zte_ik_mode_from_str(val);
-		cfg->omci_ik_mode_set = true;
+		uint8_t ik_mode;
+
+		if (!zte_ik_mode_parse(val, &ik_mode))
+			cfg_mark_invalid(cfg, key, "unknown OMCI IK mode");
+		else {
+			cfg->omci_ik_mode = ik_mode;
+			cfg->omci_ik_mode_set = true;
+		}
 	} else if (!strcmp(key, "vendor_id") && *val &&
 		   (!only_if_empty || !cfg->vendor_id[0])) {
-		snprintf(cfg->vendor_id, sizeof(cfg->vendor_id), "%s", val);
+		cfg_copy_field(cfg, key, cfg->vendor_id, sizeof(cfg->vendor_id), 4, val);
 	} else if (!strcmp(key, "equipment_id") && *val &&
 		   (!only_if_empty || !cfg->equipment_id[0])) {
-		snprintf(cfg->equipment_id, sizeof(cfg->equipment_id), "%s", val);
+		cfg_copy_field(cfg, key, cfg->equipment_id, sizeof(cfg->equipment_id), 20, val);
 	} else if ((!strcmp(key, "onu_model") || !strcmp(key, "short_model")) &&
 		   *val && (!only_if_empty || !cfg->onu_model[0])) {
-		snprintf(cfg->onu_model, sizeof(cfg->onu_model), "%s", val);
+		cfg_copy_field(cfg, key, cfg->onu_model, sizeof(cfg->onu_model), 4, val);
 	} else if (!strcmp(key, "hardware_version") && *val &&
 		   (!only_if_empty || !cfg->hw_ver[0])) {
-		snprintf(cfg->hw_ver, sizeof(cfg->hw_ver), "%s", val);
+		cfg_copy_field(cfg, key, cfg->hw_ver, sizeof(cfg->hw_ver), 14, val);
 	} else if (!strcmp(key, "software_version") && *val) {
 		if (!cfg->sw_ver_a_explicit)
-			snprintf(cfg->sw_ver_a, sizeof(cfg->sw_ver_a), "%s", val);
+			cfg_copy_field(cfg, key, cfg->sw_ver_a,
+				       sizeof(cfg->sw_ver_a), 14, val);
 		if (!cfg->sw_ver_b_explicit)
-			snprintf(cfg->sw_ver_b, sizeof(cfg->sw_ver_b), "%s", val);
+			cfg_copy_field(cfg, key, cfg->sw_ver_b,
+				       sizeof(cfg->sw_ver_b), 14, val);
 	} else if ((!strcmp(key, "software_version_a") || !strcmp(key, "sw_ver_a")) && *val) {
-		snprintf(cfg->sw_ver_a, sizeof(cfg->sw_ver_a), "%s", val);
+		cfg_copy_field(cfg, key, cfg->sw_ver_a, sizeof(cfg->sw_ver_a), 14, val);
 		cfg->sw_ver_a_explicit = true;
 	} else if ((!strcmp(key, "software_version_b") || !strcmp(key, "sw_ver_b")) && *val) {
-		snprintf(cfg->sw_ver_b, sizeof(cfg->sw_ver_b), "%s", val);
+		cfg_copy_field(cfg, key, cfg->sw_ver_b, sizeof(cfg->sw_ver_b), 14, val);
 		cfg->sw_ver_b_explicit = true;
 	} else if (!strcmp(key, "i2c_bus") && *val) {
 		char *endp = NULL;
@@ -2261,7 +2368,7 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 			cfg->ddm_rx_offset_explicit = true;
 		}
 	} else if (!strcmp(key, "operator_id") && *val) {
-		snprintf(cfg->operator_id, sizeof(cfg->operator_id), "%s", val);
+		cfg_copy_field(cfg, key, cfg->operator_id, sizeof(cfg->operator_id), 4, val);
 	} else if (!strcmp(key, "omcc_version") && *val &&
 		   (!only_if_empty || !cfg->omcc_ver_explicit)) {
 		unsigned long v = strtoul(val, NULL, 0);
@@ -2283,15 +2390,17 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 		parse_enh_psk_opt(cfg, val);
 	} else if ((!strcmp(key, "oam_operator") || !strcmp(key, "operator") ||
 		    !strcmp(key, "profile") || !strcmp(key, "oam_profile")) && *val) {
-		snprintf(cfg->oam_profile, sizeof(cfg->oam_profile), "%s", val);
+		cfg_copy_field(cfg, key, cfg->oam_profile, sizeof(cfg->oam_profile), sizeof(cfg->oam_profile) - 1, val);
 	} else if ((!strcmp(key, "epon_auth_mode") || !strcmp(key, "auth_mode")) && *val) {
 		if (!strcasecmp(val, "mac") || !strcasecmp(val, "mac_only") ||
 		    !strcasecmp(val, "mac-only") || !strcasecmp(val, "none"))
 			snprintf(cfg->epon_auth_mode, sizeof(cfg->epon_auth_mode), "mac");
 		else if (!strcasecmp(val, "loid"))
 			snprintf(cfg->epon_auth_mode, sizeof(cfg->epon_auth_mode), "loid");
-		else
+		else if (!strcasecmp(val, "auto"))
 			snprintf(cfg->epon_auth_mode, sizeof(cfg->epon_auth_mode), "auto");
+		else
+			cfg_mark_invalid(cfg, key, "unknown EPON auth mode");
 	} else if (!strcmp(key, "ctc_oui") && *val) {
 		zte_hex_to_bytes(val, cfg->ctc_oui, 3);
 	} else if (!strcmp(key, "ge_ports") && *val) {
@@ -2309,10 +2418,10 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 	} else if (!strcmp(key, "olt_time_utc") && *val && !only_if_empty) {
 		cfg->olt_time_utc = strcmp(val, "0") != 0;
 	} else if (!strcmp(key, "fttr_loid") && *val && !only_if_empty) {
-		snprintf(cfg->fttr_loid, sizeof(cfg->fttr_loid), "%.24s", val);
+		cfg_copy_field(cfg, key, cfg->fttr_loid, sizeof(cfg->fttr_loid), 24, val);
 	} else if ((!strcmp(key, "fttr_loid_password") || !strcmp(key, "fttr_loid_passwd")) &&
 		   *val && !only_if_empty) {
-		snprintf(cfg->fttr_loid_passwd, sizeof(cfg->fttr_loid_passwd), "%.12s", val);
+		cfg_copy_field(cfg, key, cfg->fttr_loid_passwd, sizeof(cfg->fttr_loid_passwd), 12, val);
 	} else if (!strcmp(key, "mcast_gem") && *val && !only_if_empty) {
 		if (!strcasecmp(val, "on") || !strcmp(val, "1") ||
 		    !strcasecmp(val, "true") || !strcasecmp(val, "yes"))
@@ -2323,9 +2432,8 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 		else if (!strcasecmp(val, "auto"))
 			cfg->mcast_gem = ZTE_MCAST_GEM_AUTO;
 		else
-			fprintf(stderr,
-				"[uci] invalid pon.main.mcast_gem='%s' (expected auto|on|off); keeping current mode\n",
-				val);
+			cfg_mark_invalid(cfg, key,
+					 "unknown value (expected auto|on|off)");
 	} else if (!strcmp(key, "mgmt_vlan") && *val && !only_if_empty) {
 		if (!strcasecmp(val, "auto"))
 			cfg->mgmt_vlan = ZTE_MGMT_VLAN_AUTO;
@@ -2334,9 +2442,8 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 		else if (!strcasecmp(val, "any"))
 			cfg->mgmt_vlan = ZTE_MGMT_VLAN_ANY;
 		else
-			fprintf(stderr,
-				"[uci] invalid pon.main.mgmt_vlan='%s' (expected auto|off|any); keeping current mode\n",
-				val);
+			cfg_mark_invalid(cfg, key,
+					 "unknown value (expected auto|off|any)");
 	}
 }
 
@@ -2812,6 +2919,12 @@ int zte_load_uci_cfg(const char *pon_cfg_path, const char *legacy_zte_cfg_path,
 
 	if (!out->omcc_ver_explicit)
 		out->omcc_ver = (out->pon_mode == ZTE_PON_MODE_GPON) ? 0xa0U : 0xb4U;
+
+	/* Audit F3-06: never hand a caller an enabled config that was
+	 * misparsed; the laser stays dark until the option is fixed.
+	 */
+	if (out->cfg_invalid)
+		out->enabled = false;
 
 	return (r1 == 0 || r2 == 0 || (fac && fac->valid)) ? 0 : r1;
 }

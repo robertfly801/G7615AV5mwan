@@ -374,6 +374,13 @@ return view.extend({
 		} else {
 			modeDesc = _('Select the optical line protocol matching your ISP OLT.');
 		}
+		/* Audit F3-07: the EPON stall watchdog covers 1G EPON and
+		 * 10G-EPON asymmetric only; symmetric register offsets are
+		 * unmeasured, so say so where the mode is chosen instead of
+		 * letting a stuck MPCP registration look like a line fault.
+		 */
+		if (supportedModes.indexOf('10gepon_sym') !== -1)
+			modeDesc += ' ' + _('Note: 10G-EPON Symmetric has no MPCP stall watchdog yet (asymmetric and 1G EPON do); if registration stalls in symmetric mode, restart the PON service manually.');
 
 		var m = new form.Map('pon', _('PON Custom Parameters'),
 			_('Configure optical mode, OLT credentials, ONU identity spoofing, and OMCI/OAM security options. Saving & Applying updates both the kernel driver and zte-pond live.'));
@@ -457,6 +464,7 @@ return view.extend({
 		o = s.taboption('auth', form.Value, 'serial_number', _('PON Serial Number (SN)'),
 			_('12-character ASCII+Hex (e.g. STAR147BB740) or 16-digit Hex. Blank uses factory SN.'));
 		o.placeholder = fac.sn || 'STAR147BB740';
+		o.datatype = 'maxlength(19)';
 		o.validate = validSn;
 		o.rmempty = true;
 
@@ -539,6 +547,7 @@ return view.extend({
 		o = s.taboption('auth', form.Value, 'registration_id', _('Registration ID / PLOAM Password'),
 			_('XG-PON/XGS-PON Registration ID (up to 36 ASCII or 72 hex chars) or GPON 10-byte PLOAM password.'));
 		o.password = true;
+		o.datatype = 'maxlength(75)';
 		o.validate = validRegId;
 		o.rmempty = true;
 

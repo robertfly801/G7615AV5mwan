@@ -930,7 +930,14 @@ fail_wedge:
 	return -EIO;
 }
 
-static int zx201_lease_ioctl(struct fttr_ctx *ctx, uint32_t ms)
+/*
+ * ack_forced (request.reserved[0], kernel 433): an explicit switch-on
+ * acknowledges a kernel forced-off and re-arms in one step. Feed
+ * renewals pass false so a lease that expired behind our back still
+ * reports -ETIMEDOUT instead of being silently re-armed.
+ */
+static int zx201_lease_ioctl(struct fttr_ctx *ctx, uint32_t ms,
+			     bool ack_forced)
 {
 	struct zx201_kreq req;
 
@@ -938,6 +945,7 @@ static int zx201_lease_ioctl(struct fttr_ctx *ctx, uint32_t ms)
 		return -EBADF;
 	memset(&req, 0, sizeof(req));
 	put_be32(req.data, ms);
+	req.reserved[0] = ack_forced ? 1U : 0U;
 	return ioctl(ctx->periph_fd, ZX201_IOC_LASER_LEASE, &req) < 0 ? -errno : 0;
 }
 
@@ -947,7 +955,7 @@ static bool zx201_lease_unsupported(struct fttr_ctx *ctx, int rc)
 		return false;
 	ctx->lease_state = FTTR_LEASE_UNSUPPORTED;
 	fprintf(stderr, "zte-fttrd: kernel has no laser lease (zx279201 driver without failsafe); "
-		"the laser is only switched off when this process exits\n");
+		"refusing to switch the laser on without it\n");
 	return true;
 }
 
@@ -964,6 +972,8 @@ static void zx201_lease_result(struct fttr_ctx *ctx, int rc)
 	if (zx201_lease_unsupported(ctx, rc))
 		return;
 	if (rc == -ETIMEDOUT) {
+		/* Only a feed renewal can see this; an explicit switch-on
+		 * passes ack_forced and never lands here. */
 		if (!ctx->lease_lost) {
 			ctx->lease_lost = true;
 			ctx->lease_forced++;
@@ -977,11 +987,21 @@ static void zx201_lease_result(struct fttr_ctx *ctx, int rc)
 	ctx->lease_err = rc;
 }
 
-static void zx201_lease_arm(struct fttr_ctx *ctx)
+/*
+ * Audit F3-03: arm BEFORE lighting, fail-closed. Returns 0 only when
+ * the kernel lease is held by this fd; any refusal (another owner,
+ * no lease support in the kernel, ioctl error) must keep the laser
+ * dark. There is no degraded "only process exit switches it off"
+ * mode any more: kernel and daemon ship in the same image.
+ */
+static int zx201_lease_arm(struct fttr_ctx *ctx)
 {
-	if (ctx->lease_state == FTTR_LEASE_UNSUPPORTED || ctx->periph_fd < 0)
-		return;
-	zx201_lease_result(ctx, zx201_lease_ioctl(ctx, FTTR_LASER_LEASE_MS));
+	int rc = zx201_lease_ioctl(ctx, FTTR_LASER_LEASE_MS, true);
+
+	zx201_lease_result(ctx, rc);
+	if (rc == 0)
+		ctx->lease_lost = false;
+	return rc;
 }
 
 static void zx201_lease_disarm(struct fttr_ctx *ctx)
@@ -990,7 +1010,7 @@ static void zx201_lease_disarm(struct fttr_ctx *ctx)
 
 	if (ctx->lease_state == FTTR_LEASE_UNSUPPORTED || ctx->periph_fd < 0)
 		return;
-	rc = zx201_lease_ioctl(ctx, 0U);
+	rc = zx201_lease_ioctl(ctx, 0U, false);
 	if (zx201_lease_unsupported(ctx, rc))
 		return;
 	ctx->lease_state = FTTR_LEASE_IDLE;
@@ -1008,7 +1028,7 @@ void zx201_laser_lease_feed(struct fttr_ctx *ctx)
 	now = fttr_mono_ms();
 	if (ctx->lease_fed_ms && now - ctx->lease_fed_ms < FTTR_LASER_LEASE_GAP_MS)
 		return;
-	zx201_lease_result(ctx, zx201_lease_ioctl(ctx, FTTR_LASER_LEASE_MS));
+	zx201_lease_result(ctx, zx201_lease_ioctl(ctx, FTTR_LASER_LEASE_MS, false));
 }
 
 const char *zx201_laser_lease_name(const struct fttr_ctx *ctx)
@@ -1025,59 +1045,122 @@ const char *zx201_laser_lease_name(const struct fttr_ctx *ctx)
 
 int zx201_olt_set_laser(struct fttr_ctx *ctx, bool on)
 {
-	uint32_t cur = 0, next, dtx = 0, dtx_next;
-	int rc;
+	uint32_t cur = 0, next, dtx = 0, dtx_next, verify = 0;
+	bool dtx_known = false;
+	int rc = 0;
 
+	/*
+	 * Audit F3-03: the kernel lease is armed first and must succeed
+	 * before anything can light the laser. If another fd owns the
+	 * lease or the kernel has no lease, stay dark.
+	 */
 	if (on) {
+		rc = zx201_lease_arm(ctx);
+		if (rc < 0) {
+			fprintf(stderr, "zte-fttrd: laser lease arm failed (%s); "
+				"not switching the 1490nm laser on\n",
+				strerror(-rc));
+			ctx->laser_on = false;
+			zx201_led_update(ctx);
+			return rc;
+		}
 		/* Ensure UX3326 GPIO6 (RST_N / enable) is released HIGH */
-		(void)zx201_reg_write(ctx, ZX201_REG_GPIO_OUT, ZX201_UX3326_RST_N_BIT);
+		rc = zx201_reg_write(ctx, ZX201_REG_GPIO_OUT,
+				     ZX201_UX3326_RST_N_BIT);
+		if (rc < 0) {
+			zx201_lease_disarm(ctx);
+			ctx->laser_on = false;
+			zx201_led_update(ctx);
+			return rc;
+		}
 	}
 
 	/* Read-modify-write BIT(0) only, preserving bits 31..1 of 0x004400 */
 	rc = zx201_reg_read(ctx, ZX201_REG_TX_DIS, &cur);
 	if (rc < 0) {
-		if (on)
+		if (on) {
+			zx201_lease_disarm(ctx);
+			ctx->laser_on = false;
+			zx201_led_update(ctx);
 			return rc;
+		}
 		/* Switching off must not depend on a read: kernel TX_DIS write
 		 * masks to BIT(0) only, so writing 1 is safe.
 		 */
 		cur = 0;
+		rc = 0;
 	}
 	next = on ? (cur & ~1U) : (cur | 1U);
 	if (next != cur) {
 		int wrc = zx201_reg_write(ctx, ZX201_REG_TX_DIS, next);
 
-		if (wrc < 0) {
-			if (on)
-				return wrc;
+		if (wrc < 0)
 			rc = wrc;
-		}
 	}
 
 	/* OEM Fpp_Fpga_Register_Add / Drv_G_LinkCfgSet (0x030400):
 	 * BIT5=tx_bit_order_cfg(1), BIT4=aesen(1), BIT3=fecen(0),
 	 * BIT2=scren(1), BIT1=txen(1), BIT0=pondis_soft(0=enable, 1=disable) -> 0x36
+	 * The DTX block is clocked by the PON SerDes; when it cannot be
+	 * read at all, TX_DIS plus the lease are the guard (as in the
+	 * kernel's zx201_laser_lit_locked). When it can be read, its
+	 * write and readback are checked like TX_DIS.
 	 */
 	if (zx201_reg_read(ctx, ZX201_REG_DTX_TX_CFG, &dtx) == 0) {
+		int wrc;
+
+		dtx_known = true;
 		dtx_next = on ? ((dtx | 0x36U) & ~0x09U) : ((dtx & ~0x02U) | 0x01U);
-		if (dtx_next != dtx)
-			(void)zx201_reg_write(ctx, ZX201_REG_DTX_TX_CFG, dtx_next);
+		if (dtx_next != dtx) {
+			wrc = zx201_reg_write(ctx, ZX201_REG_DTX_TX_CFG, dtx_next);
+			if (wrc < 0 && rc == 0)
+				rc = wrc;
+		}
 	} else if (!on) {
 		(void)zx201_reg_write(ctx, ZX201_REG_DTX_TX_CFG, 0x01U);
+	} else {
+		fprintf(stderr, "zte-fttrd: DTX cfg unreadable; relying on "
+			"TX_DIS and the laser lease\n");
+	}
+
+	/* Read back before reporting state: laser_on must not lie. */
+	if (rc == 0) {
+		if (zx201_reg_read(ctx, ZX201_REG_TX_DIS, &verify) < 0 ||
+		    ((verify & 1U) != 0U) == on)
+			rc = -EIO;
+	}
+	if (rc == 0 && dtx_known) {
+		if (zx201_reg_read(ctx, ZX201_REG_DTX_TX_CFG, &verify) < 0 ||
+		    ((verify & 1U) != 0U) == on)
+			rc = -EIO;
+	}
+
+	if (rc < 0) {
+		if (on) {
+			/* Half-lit is not an option: darken and disarm. */
+			(void)zx201_reg_write(ctx, ZX201_REG_TX_DIS, 1U);
+			if (dtx_known)
+				(void)zx201_reg_write(ctx, ZX201_REG_DTX_TX_CFG,
+						      (dtx & ~0x02U) | 0x01U);
+			zx201_lease_disarm(ctx);
+			ctx->laser_on = false;
+		} else {
+			/* Could not confirm dark: say so, and keep the
+			 * lease armed so its expiry forces the laser off.
+			 */
+			fprintf(stderr, "zte-fttrd: laser off not confirmed (%d); "
+				"leaving kernel lease to expire\n", rc);
+			ctx->laser_on = true;
+			ctx->dba_dark = true;
+		}
+		zx201_led_update(ctx);
+		return rc;
 	}
 
 	ctx->laser_on = on;
 	/* hw DBA watchdog: the slaves lose the downstream, not their grants */
-	if (!on)
+	if (!on) {
 		ctx->dba_dark = true;
-	if (on) {
-		zx201_lease_arm(ctx);
-	} else if (rc < 0) {
-		fprintf(stderr, "zte-fttrd: laser off: register access failed (%d); "
-			"leaving kernel lease to expire\n", rc);
-		zx201_led_update(ctx);
-		return rc;
-	} else {
 		zx201_lease_disarm(ctx);
 	}
 	zx201_led_update(ctx);
@@ -3161,6 +3244,9 @@ static void zx201_watch_upstream(struct fttr_ctx *ctx, int64_t mono_now,
 		ctx->bip_watch_last_delta = 0;
 		ctx->bip_clean_since_mono = mono_now;
 		ctx->us_bad_ticks = 0;
+		memset(ctx->bip_ring_err, 0, sizeof(ctx->bip_ring_err));
+		memset(ctx->bip_ring_frm, 0, sizeof(ctx->bip_ring_frm));
+		ctx->bip_ring_idx = 0;
 		ctx->drift_hold_ticks = 0;
 		return;
 	}
@@ -3176,6 +3262,10 @@ static void zx201_watch_upstream(struct fttr_ctx *ctx, int64_t mono_now,
 	ctx->bip_watch_prev_frm = frm;
 	ctx->bip_watch_last_delta = delta;
 	ctx->bip_watch_total += delta;
+	ctx->bip_ring_err[ctx->bip_ring_idx] = delta;
+	ctx->bip_ring_frm[ctx->bip_ring_idx] = frm_delta;
+	ctx->bip_ring_idx = (uint8_t)((ctx->bip_ring_idx + 1U) %
+				      FTTR_BIP_WINDOW_TICKS);
 
 	/* Hardly a burst from the ONU(s): gone/unplugged, not marginal clock
 	 * phase. hw DBA: against the one OMCC grant per map it always gives.
@@ -3191,10 +3281,19 @@ static void zx201_watch_upstream(struct fttr_ctx *ctx, int64_t mono_now,
 		ctx->drift_hold_ticks = 0;
 		clean_need = ctx->relock_wait > FTTR_RELOCK_CLEAN_SEC ?
 			     ctx->relock_wait : FTTR_RELOCK_CLEAN_SEC;
+		/*
+		 * Audit F3-02: the relock budget leaks back one step per
+		 * clean interval instead of resetting in full, so "one
+		 * clean minute + one burst" cannot relock forever at the
+		 * minimum backoff. relock_wait halves toward the floor.
+		 */
 		if (ctx->relocks > 0 && ctx->bip_clean_since_mono > 0 &&
 		    (mono_now - ctx->bip_clean_since_mono) >= clean_need) {
-			ctx->relocks = 0;
-			ctx->relock_wait = FTTR_RELOCK_MIN_SEC;
+			ctx->relocks--;
+			ctx->relock_wait /= 2;
+			if (ctx->relock_wait < FTTR_RELOCK_MIN_SEC)
+				ctx->relock_wait = FTTR_RELOCK_MIN_SEC;
+			ctx->bip_clean_since_mono = mono_now;
 		}
 		return;
 	}
@@ -3215,9 +3314,31 @@ static void zx201_watch_upstream(struct fttr_ctx *ctx, int64_t mono_now,
 		return;
 	}
 
-	if (++ctx->us_bad_ticks < FTTR_TUNE_BAD_TICKS &&
-	    delta <= FTTR_BIP_BURST_THRESH)
-		return;
+	/*
+	 * Audit F3-02: persistence AND window rate. A single-tick burst
+	 * only lands in the ring; it never retunes or relocks by itself.
+	 */
+	{
+		uint64_t win_err = 0, win_frm = 0;
+		bool rate_bad, persistent, severe;
+
+		for (unsigned int i = 0; i < FTTR_BIP_WINDOW_TICKS; i++) {
+			win_err += ctx->bip_ring_err[i];
+			win_frm += ctx->bip_ring_frm[i];
+		}
+		rate_bad = win_frm > 0 &&
+			   win_err * FTTR_BIP_FRAMES_PER_ERR >= win_frm;
+		persistent = ++ctx->us_bad_ticks >= FTTR_TUNE_BAD_TICKS &&
+			     win_err >= FTTR_BIP_WINDOW_MIN_ERR && rate_bad;
+		severe = ctx->us_bad_ticks >= 2U &&
+			 win_err >= FTTR_BIP_SEVERE_ERR && rate_bad;
+		if (!persistent && !severe)
+			return;
+		fprintf(stderr, "zte-fttrd: BIP window %llu errors / %llu frames "
+			"over %u bad ticks, retuning\n",
+			(unsigned long long)win_err,
+			(unsigned long long)win_frm, ctx->us_bad_ticks);
+	}
 
 	for (int i = 0; i < FTTR_MAX_ONUS; i++) {
 		struct fttr_onu *o = &ctx->onus[i];

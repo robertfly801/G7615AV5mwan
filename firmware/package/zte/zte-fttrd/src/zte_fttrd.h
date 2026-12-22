@@ -169,7 +169,21 @@
 #define FTTR_TUNE_WATCH_MS	60U
 #define FTTR_TUNE_MAX_ERRORS	2U
 #define FTTR_TUNE_BAD_TICKS	3U
-#define FTTR_BIP_BURST_THRESH	4U
+/*
+ * Audit F3-02: retune/relock needs BOTH persistence and a window error
+ * rate, never a single-tick burst. The watch polls about every 2 s and
+ * frm_delta counts 125 us downstream frames, so one tick is ~16000
+ * frames: a handful of BIP errors in one tick is noise, not a bad
+ * clock phase. Act only after FTTR_TUNE_BAD_TICKS consecutive bad
+ * ticks whose FTTR_BIP_WINDOW_TICKS window holds at least
+ * FTTR_BIP_WINDOW_MIN_ERR errors at >= 1 error per
+ * FTTR_BIP_FRAMES_PER_ERR frames, or after 2 consecutive bad ticks
+ * with a severe window total (FTTR_BIP_SEVERE_ERR).
+ */
+#define FTTR_BIP_WINDOW_TICKS	5U
+#define FTTR_BIP_WINDOW_MIN_ERR	8U
+#define FTTR_BIP_FRAMES_PER_ERR	2000U
+#define FTTR_BIP_SEVERE_ERR	256U
 #define FTTR_RELOCK_CLEAN_SEC	60LL
 #define FTTR_RELOCK_MIN_SEC	30LL
 #define FTTR_RELOCK_MAX_SEC	600LL
@@ -800,6 +814,9 @@ struct fttr_ctx {
 	uint32_t bip_watch_online;
 	int64_t bip_clean_since_mono;
 	uint8_t us_bad_ticks;	/* consecutive polls with upstream errors */
+	uint32_t bip_ring_err[FTTR_BIP_WINDOW_TICKS];	/* F3-02 window */
+	uint32_t bip_ring_frm[FTTR_BIP_WINDOW_TICKS];
+	uint8_t bip_ring_idx;	/* next ring slot to overwrite */
 	uint8_t relocks;	/* laser restarts in a row without a clean signal */
 	int64_t relock_mono;	/* last relock timestamp */
 	int64_t relock_wait;	/* exponential backoff between relocks */

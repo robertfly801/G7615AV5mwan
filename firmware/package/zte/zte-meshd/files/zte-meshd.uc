@@ -28,6 +28,9 @@ const WIRELESS_BAK_PATH = '/etc/zte-mesh-wireless.bak';
 const WIRELESS_PENDING_SENTINEL = '/etc/zte-mesh-pending';
 const NET_BAK_DIR = '/etc/zte-mesh-net.bak';
 const NET_PENDING_SENTINEL = '/etc/zte-mesh-net-pending';
+/* Audit F3-09: fronthaul takeover transaction (see below). */
+const TAKEOVER_BAK_PATH = '/etc/zte-mesh-takeover-wireless.bak';
+const TAKEOVER_PENDING_SENTINEL = '/etc/zte-mesh-takeover-pending';
 const PON_LISTEN_FLAG = '/var/run/zte-mesh-pon-listen';
 const PON_FTTR_STATE_PATH = '/tmp/zte-pon-fttr.state';
 const DNSMASQ_HOLD_CONF = '/tmp/dnsmasq.d/zmesh-hold.conf';
@@ -202,6 +205,47 @@ function zmesh_restore_sec(uci, sec) {
 	return changed;
 }
 
+/*
+ * Audit F3-09: takeover as a transaction, same shape as the
+ * IP-switch and wireless-push transactions. begin() snapshots
+ * /etc/config/wireless (0600: it holds WiFi keys) and drops a
+ * pending marker BEFORE any mutation; commit() removes both after
+ * the UCI commit. A crash (including procd respawn, which does
+ * not rerun the init script) leaves marker+snapshot, and the
+ * next begin()/teardown rolls back to the pre-takeover config
+ * whole -- fully restored or fully taken over, never a mix whose
+ * zmesh_orig_* markers no longer describe the user values.
+ * The init script performs the same recovery at start/stop.
+ */
+function zmesh_takeover_rollback() {
+	if (!access(TAKEOVER_PENDING_SENTINEL))
+		return false;
+	if (access(TAKEOVER_BAK_PATH))
+		rename(TAKEOVER_BAK_PATH, '/etc/config/wireless');
+	unlink(TAKEOVER_PENDING_SENTINEL);
+	warn('zte-meshd: rolled back interrupted fronthaul takeover\n');
+	return true;
+}
+
+function zmesh_takeover_begin() {
+	/* Previous apply died before commit: roll back first so the
+	 * snapshot below is the user's config, not a half-takeover.
+	 */
+	zmesh_takeover_rollback();
+	const cur = readfile('/etc/config/wireless');
+	if (cur == null)
+		return false;
+	writefile(TAKEOVER_BAK_PATH, cur);
+	chmod(TAKEOVER_BAK_PATH, 0600);
+	writefile(TAKEOVER_PENDING_SENTINEL, '' + mono_time());
+	return true;
+}
+
+function zmesh_takeover_commit() {
+	unlink(TAKEOVER_PENDING_SENTINEL);
+	unlink(TAKEOVER_BAK_PATH);
+}
+
 function zmesh_restore_all(uci) {
 	const secs = [];
 	let changed = false;
@@ -273,7 +317,9 @@ function zmesh_migrate_suspended(uci, is_controller) {
 
 /* Remove zmesh-managed VAPs / MLD sections and re-enable any suspended default VAPs */
 function teardown_managed_wireless() {
-	let changed = false;
+	let changed = zmesh_takeover_rollback();
+	if (changed)
+		system('/sbin/wifi reload >/dev/null 2>&1 &');
 	if (type(mtwifi_hal.teardown_wireless) == 'function') {
 		if (mtwifi_hal.teardown_wireless())
 			changed = true;
@@ -2342,6 +2388,11 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 		writefile(WIRELESS_PENDING_SENTINEL, '' + mono_time());
 	}
 
+	/* F3-09: snapshot before the first wireless mutation below
+	 * (custom HAL and UCI paths alike); commit after it lands.
+	 */
+	zmesh_takeover_begin();
+
 	const bh_ap_ssid = derive_bh_ap_ssid(profile);
 	const bh_ap_key = derive_bh_ap_key(profile);
 	const use_em_bsta = (state.role == 'agent' &&
@@ -2360,6 +2411,7 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 			bh_ap_key: bh_ap_key
 		});
 		state.last_wireless_sig = sig;
+		zmesh_takeover_commit();
 		enforce_local_acl_kicks(profile);
 		if (is_remote_push && state.role == 'agent') {
 			state.tx_status = 'applying';
@@ -2757,6 +2809,7 @@ function apply_local_wireless(profile, node_ov, is_remote_push, skip_wifi_reload
 	}
 
 	uci.commit('wireless');
+	zmesh_takeover_commit();
 	state.last_wireless_sig = sig;
 	if (!skip_wifi_reload)
 		system('/sbin/wifi reload >/dev/null 2>&1 &');
