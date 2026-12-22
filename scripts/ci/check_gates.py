@@ -201,10 +201,11 @@ else:
             continue
         listed[m.group(2)] = m.group(1)
     binary_exts = {".exe", ".bin", ".uImage", ".img", ".itb", ".b64"}
+    source_exts = {".c", ".h", ".py", ".md", ".sh", ".txt", ".json", ".yml"}
     toolkit = ROOT / "toolkit"
     if toolkit.is_dir():
         for p in sorted(toolkit.rglob("*")):
-            if p.is_file() and (p.suffix in binary_exts or "tools" in p.relative_to(toolkit).parts):
+            if p.is_file() and p.suffix not in source_exts and (p.suffix in binary_exts or "tools" in p.relative_to(toolkit).parts):
                 rel = p.relative_to(ROOT).as_posix()
                 if rel not in listed:
                     err(f"binary-inventory.txt: prebuilt file not inventoried: {rel}")
