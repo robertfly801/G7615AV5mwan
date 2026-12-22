@@ -1,0 +1,115 @@
+name: Bootstrap import (pinned upstream source collection)
+
+# One-shot/idempotent import of the pinned upstream components into this
+# repository (owner-approved 2026-12-22, including toolkit prebuilt
+# binaries with provenance in docs/BINARIES.md). Pins come only from
+# inputs.lock.json. Re-dispatching after a successful import is a no-op
+# and never overwrites local fixes: if docs/PROVENANCE.md already records
+# the locked commits, the job exits without changes. To re-import at new
+# pins, update inputs.lock.json first and review the resulting diff.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    name: Import pinned components
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout this repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # This job's sole purpose is committing the import; the token is
+          # job-scoped and the job runs no imported code.
+          persist-credentials: true
+
+      - name: Import components at locked commits
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/components.tsv
+          import json
+          lock = json.load(open("inputs.lock.json"))
+          for name, spec in lock["components"].items():
+              print(f"{name}\t{spec['repo']}\t{spec['commit']}\t{spec['dest']}")
+          PY
+          cat /tmp/components.tsv
+
+          # Idempotency / local-fix protection: if provenance already
+          # records every locked commit, do nothing.
+          if [ -f docs/PROVENANCE.md ]; then
+            MISSING=0
+            while IFS=$'\t' read -r name repo commit dest; do
+              grep -q "$commit" docs/PROVENANCE.md || MISSING=1
+            done < /tmp/components.tsv
+            if [ "$MISSING" = "0" ] && [ -d firmware ] && [ -d toolkit ]; then
+              echo "Already imported at locked commits; no-op."
+              echo "IMPORT_NOOP=1" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
+
+          while IFS=$'\t' read -r name repo commit dest; do
+            echo "== $name: $repo @ $commit -> $dest"
+            rm -rf "/tmp/src-$name"
+            git init -q "/tmp/src-$name"
+            git -C "/tmp/src-$name" remote add origin "https://github.com/${repo}.git"
+            git -C "/tmp/src-$name" fetch -q --depth 1 origin "$commit"
+            git -C "/tmp/src-$name" checkout -q FETCH_HEAD
+            GOT=$(git -C "/tmp/src-$name" rev-parse HEAD)
+            [ "$GOT" = "$commit" ] || { echo "::error::$name fetched $GOT != locked $commit"; exit 1; }
+            rm -rf "/tmp/src-$name/.git"
+            mkdir -p "$dest"
+            rsync -a --delete "/tmp/src-$name/" "$dest/"
+          done < /tmp/components.tsv
+
+          # Provenance + binary inventory (deterministic, sorted).
+          {
+            echo "# Import provenance"
+            echo
+            echo "Imported by bootstrap-import workflow from inputs.lock.json pins."
+            echo "Upstream licenses preserved verbatim in each component tree."
+            echo
+            while IFS=$'\t' read -r name repo commit dest; do
+              echo "- $name: https://github.com/$repo @ $commit -> $dest/"
+            done < /tmp/components.tsv
+          } > docs/PROVENANCE.md
+
+          {
+            echo "# Prebuilt binaries imported with toolkit (see docs/BINARIES.md)"
+            echo "# sha256  path"
+            { find toolkit -type f \( -name '*.exe' -o -name '*.bin' -o -name '*.uImage' \
+                    -o -name '*.img' \) -print0
+              find toolkit/tools -type f -print0 2>/dev/null || true
+            } | sort -zu | xargs -0 -r sha256sum
+          } > docs/binary-inventory.txt
+          wc -l docs/binary-inventory.txt
+          git status --porcelain | head -20
+          echo "changed files: $(git status --porcelain | wc -l)"
+
+      - name: Commit import
+        if: env.IMPORT_NOOP != '1'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit (idempotent)."
+            exit 0
+          fi
+          FW=$(python3 -c "import json;print(json.load(open('inputs.lock.json'))['components']['firmware']['commit'])")
+          TK=$(python3 -c "import json;print(json.load(open('inputs.lock.json'))['components']['toolkit']['commit'])")
+          git commit -q -m "import: pinned upstream source collection" \
+            -m "firmware vhu231/ZWRT-Mod @ $FW; toolkit vhu231/ZWRT-G7615AV5 @ $TK (incl. prebuilt binaries, see docs/BINARIES.md); mwan3 + luci-app-mwan3 per inputs.lock.json. Owner-approved 2026-12-22."
+          git push origin HEAD:main
+          echo "import commit: $(git rev-parse HEAD)"
