@@ -207,24 +207,34 @@ if [ "$(uci -q get system.@system[0].zte_pon_mac_init)" != "1" ] && [ -f /etc/co
 		esac
 	done
 
-	if [ "$found_br_lan" = "0" ] && [ -n "$br_mac" ] && \
-	   [ "$(uci -q get network.lan.device)" = "br-lan" ]; then
-		new_br="$(uci -q add network device)"
-		if [ -n "$new_br" ]; then
-			uci -q set "network.$new_br.name=br-lan"
-			uci -q set "network.$new_br.type=bridge"
-			uci -q set "network.$new_br.macaddr=$br_mac"
+	# Audit N-05: never create/repair br-lan without ports, and never
+	# pull a port claimed by another interface (lan1 as wan2) back in.
+	. /lib/functions/zte_lan_guard.sh 2>/dev/null
+	if [ "$(uci -q get network.lan.device)" = "br-lan" ]; then
+		repair="$(zte_ensure_br_lan)"
+		[ -n "$repair" ] && net_dirty=1
+		sec="$(zte_br_lan_section)"
+		if [ -n "$sec" ] && [ -n "$br_mac" ] && [ -z "$(uci -q get network.$sec.macaddr)" ]; then
+			uci -q set "network.$sec.macaddr=$br_mac"
 			net_dirty=1
 		fi
 	fi
 
-	if uci -q get system.@system[0] >/dev/null 2>&1; then
-		uci -q set system.@system[0].zte_pon_mac_init='1'
-		sys_dirty=1
+	# Marker means "done", not "attempted": only set when a MAC was
+	# determined or mesh enrollment makes it unnecessary. Otherwise
+	# leave unset and exit 1 so uci-defaults retries next boot.
+	if [ -n "$br_mac" ] || [ "$mesh_has_enrolled" = "1" ]; then
+		if uci -q get system.@system[0] >/dev/null 2>&1; then
+			uci -q set system.@system[0].zte_pon_mac_init='1'
+			sys_dirty=1
+		fi
+	else
+		pon_mac_retry=1
 	fi
 fi
 
 [ "$net_dirty" = "1" ] && uci -q commit network
 [ "$pon_dirty" = "1" ] && uci -q commit pon
 [ "$sys_dirty" = "1" ] && uci -q commit system
+[ "${pon_mac_retry:-0}" = "1" ] && exit 1
 exit 0

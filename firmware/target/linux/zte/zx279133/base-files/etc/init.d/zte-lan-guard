@@ -1,0 +1,82 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# Audit N-01: management-plane invariant check on every boot.
+# Root cause of the 2026-12-21 lockout class: a single wrong LuCI
+# action (disable br-lan / empty ports / disable lan) removed every
+# management path and nothing ever repaired it.
+# Conservative trigger: repair only when the lan management interface
+# is dead AND no other static-IP bridge/physical interface could serve
+# as management. Legitimate states (lan1 as wan2, custom lan subnet,
+# fttr0 removed) are untouched. Escape: system.@system[0].zte_lan_guard=0.
+START=19
+STOP=10
+USE_PROCD=0
+
+boot() {
+	[ "$(uci -q get system.@system[0].zte_lan_guard)" = "0" ] && return 0
+	[ -f /etc/config/network ] || return 0
+	. /lib/functions/zte_lan_guard.sh 2>/dev/null || return 0
+
+	local reason="" sec proto ipaddr device disabled auto
+	# Is there any other reachable management interface?
+	local other_mgmt=0 s
+	for s in $(uci -q show network | sed -n 's/^network\.\([^.=]*\)=interface$/\1/p'); do
+		[ "$s" = "lan" ] && continue
+		if [ "$(uci -q get network.$s.proto)" = "static" ] && \
+		   [ -n "$(uci -q get network.$s.ipaddr)" ] && \
+		   [ "$(uci -q get network.$s.disabled)" != "1" ]; then
+			other_mgmt=1
+		fi
+	done
+
+	proto="$(uci -q get network.lan.proto)"
+	ipaddr="$(uci -q get network.lan.ipaddr)"
+	device="$(uci -q get network.lan.device)"
+	disabled="$(uci -q get network.lan.disabled)"
+	auto="$(uci -q get network.lan.auto)"
+	sec="$(zte_br_lan_section)"
+	local br_ports=""
+	[ -n "$sec" ] && br_ports="$(uci -q get network.$sec.ports)"
+	local br_disabled=""
+	[ -n "$sec" ] && br_disabled="$(uci -q get network.$sec.disabled)"
+
+	local lan_dead=0
+	[ -z "$proto" ] && lan_dead=1
+	[ "$disabled" = "1" ] && lan_dead=1
+	[ "$auto" = "0" ] && lan_dead=1
+	[ "$proto" != "static" ] && [ -n "$proto" ] && lan_dead=1
+	[ "$proto" = "static" ] && [ -z "$ipaddr" ] && lan_dead=1
+	[ -z "$sec" ] && lan_dead=1
+	[ "$br_disabled" = "1" ] && lan_dead=1
+	[ -n "$sec" ] && [ -z "$br_ports" ] && lan_dead=1
+
+	[ "$lan_dead" = "1" ] || return 0
+	[ "$other_mgmt" = "1" ] && return 0
+
+	cp /etc/config/network /etc/config/network.zte-lan-guard.bak 2>/dev/null
+	reason="$(zte_ensure_br_lan)"
+	if [ -z "$proto" ]; then
+		uci -q set network.lan=interface
+		reason="$reason lan-interface-recreated"
+	fi
+	[ "$(uci -q get network.lan.disabled)" = "1" ] && { uci -q delete network.lan.disabled; reason="$reason lan-enabled"; }
+	[ "$(uci -q get network.lan.auto)" = "0" ] && { uci -q delete network.lan.auto; reason="$reason lan-auto"; }
+	if [ "$(uci -q get network.lan.proto)" != "static" ]; then
+		uci -q set network.lan.proto=static
+		reason="$reason lan-proto-static"
+	fi
+	if [ -z "$(uci -q get network.lan.ipaddr)" ]; then
+		uci -q set network.lan.ipaddr=192.168.1.1
+		uci -q set network.lan.netmask=255.255.255.0
+		reason="$reason lan-ipaddr-restored"
+	fi
+	device="$(uci -q get network.lan.device)"
+	if [ -z "$device" ] || { [ "$device" != "br-lan" ] && ! uci -q get "network.$device" >/dev/null 2>&1 && [ ! -e "/sys/class/net/$device" ]; }; then
+		uci -q set network.lan.device=br-lan
+		reason="$reason lan-device-br-lan"
+	fi
+	uci -q commit network
+	uci -q set "system.@system[0].zte_lan_guard_last=$(date '+%Y-%m-%d %H:%M:%S') $reason"
+	uci -q commit system
+	logger -t zte-lan-guard -p daemon.err "management invariant repaired:$reason (backup: /etc/config/network.zte-lan-guard.bak)"
+}

@@ -11,10 +11,11 @@ define KernelPackage/zte-npu
   SUBMENU:=Network Devices
   TITLE:=ZTE ZX279133 NPPT NPU and Ethernet driver
   DEPENDS:=@TARGET_zte +kmod-phylink +kmod-ptp
-  KCONFIG:=CONFIG_ZTE_ZX279133_ETH=m
+  # Audit N-02: built-in so failsafe/preinit has netdevs without module
+  # loading. vlan_offload defaults on in-driver; disable via kernel
+  # cmdline npu.vlan_offload=0 (module params do not apply built-in).
+  KCONFIG:=CONFIG_ZTE_ZX279133_ETH=y
   FILES:=$(LINUX_DIR)/drivers/net/ethernet/zte/npu.ko
-  AUTOLOAD:=$(call AutoLoad,30,npu,1)
-  MODPARAMS.npu:=vlan_offload=$(if $(CONFIG_ZTE_NPU_VLAN_OFFLOAD),1,0)
 endef
 
 define KernelPackage/zte-npu/config
@@ -128,9 +129,9 @@ define KernelPackage/zte-direct-ge
   SUBMENU:=Network Devices
   TITLE:=ZTE ZX279133 direct SMAC Gigabit Ethernet port netdevs
   DEPENDS:=@TARGET_zte +kmod-zte-npu
-  KCONFIG:=CONFIG_ZTE_ZX279133_DIRECT_GE=m
+  # Audit N-02: built-in, see zte-npu above (failsafe lan2 netdev).
+  KCONFIG:=CONFIG_ZTE_ZX279133_DIRECT_GE=y
   FILES:=$(LINUX_DIR)/drivers/net/ethernet/zte/zx279133-ge.ko
-  AUTOLOAD:=$(call AutoLoad,31,zx279133-ge,1)
 endef
 
 define KernelPackage/zte-direct-ge/description

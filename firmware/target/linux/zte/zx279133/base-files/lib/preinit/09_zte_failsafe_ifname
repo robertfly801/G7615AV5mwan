@@ -1,0 +1,11 @@
+#!/bin/sh
+# Audit N-02: failsafe must land on lan2 (direct-GE gigabit port), not
+# lan1 (2.5G companion-switch port, most fragile path). Hook runs after
+# 02_sysinfo (board_name available) and before 10_indicate_preinit.
+zte_failsafe_ifname() {
+	. /lib/functions/system.sh
+	case "$(board_name)" in
+	zte,g7615av5|zte,zxhn-g7615av5) pi_ifname=lan2 ;;
+	esac
+}
+boot_hook_add preinit_main zte_failsafe_ifname

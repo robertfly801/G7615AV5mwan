@@ -1,0 +1,3 @@
+#!/bin/sh
+/etc/init.d/zte-lan-guard enable
+exit 0
