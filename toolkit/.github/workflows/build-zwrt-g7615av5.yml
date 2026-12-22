@@ -1,5 +1,13 @@
 name: Build ZWRT G7615AV5 (Full + Lite)
 
+# NOTE: in the G7615AV5mwan monorepo this file lives under toolkit/ and is
+# NOT executed by GitHub (only the root .github/workflows/ runs; the locked
+# candidate build is the root build.yml). Actions are pinned to the
+# inputs.lock.json SHAs and release clobber is removed so this copy cannot
+# silently become a floating-input publish path if ever moved to the root.
+# Its remaining upstream behaviours (next-branch source, firmware commit
+# back to the repo) are why it must stay nested; see docs/RELEASE.md.
+
 on:
   workflow_dispatch:
     inputs:
@@ -29,7 +37,7 @@ jobs:
 
     steps:
       - name: Checkout ZWRT-G7615AV5 toolkit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: toolkit
 
@@ -74,7 +82,7 @@ jobs:
 
       - name: Restore dl/ source downloads
         id: cache-dl
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: zwrt/dl
           key: zwrt-dl-g7615av5-${{ hashFiles('zwrt/feeds.conf.default') }}
@@ -83,7 +91,7 @@ jobs:
 
       - name: Restore ccache compiler cache
         id: cache-ccache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: zwrt/.ccache
           key: zwrt-ccache-g7615av5-${{ env.UPSTREAM_SHA }}
@@ -92,7 +100,7 @@ jobs:
 
       - name: Restore host tools & cross-toolchain
         id: cache-toolchain
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             zwrt/staging_dir/host
@@ -316,21 +324,21 @@ jobs:
       # Save caches right after the build, so a later failure (release/commit) does not discard them.
       - name: Save dl/ source downloads
         if: ${{ always() && steps.cache-dl.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: zwrt/dl
           key: ${{ steps.cache-dl.outputs.cache-primary-key }}
 
       - name: Save ccache compiler cache
         if: ${{ always() && steps.cache-ccache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: zwrt/.ccache
           key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
 
       - name: Save host tools & cross-toolchain
         if: ${{ always() && steps.cache-toolchain.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             zwrt/staging_dir/host
@@ -351,7 +359,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zwrt-g7615av5-${{ env.UPSTREAM_SHA }}
           path: release_assets/*
@@ -379,7 +387,8 @@ jobs:
           EOF
           )
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" release_assets/* --clobber
+            echo "::error::release ${TAG} already exists; refusing to overwrite its assets (no clobber, audit F4)"
+            exit 1
           else
             gh release create "${TAG}" release_assets/* \
               --title "ZWRT G7615AV5 ${TAG} (Full + Lite)" \

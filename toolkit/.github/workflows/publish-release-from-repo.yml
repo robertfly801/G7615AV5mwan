@@ -1,5 +1,11 @@
 name: Publish Release from repo firmware/ (no rebuild)
 
+# NOTE: in the G7615AV5mwan monorepo this file lives under toolkit/ and is
+# NOT executed by GitHub (only the root .github/workflows/ runs). It is kept
+# hardened (pinned action, tag whitelist, sha256 verification, no clobber)
+# so it cannot silently become a publish path if ever moved to the root;
+# root releases follow docs/RELEASE.md.
+
 on:
   workflow_dispatch:
     inputs:
@@ -15,7 +21,30 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Validate tag and verify committed hashes (F9/F12)
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Whitelist: upstream release tags only, e.g. v2026.12.21-86eb748cca.
+          # Rejects branch names and path traversal (../) into notes/assets.
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}(-[0-9a-f]{7,40})?$'; then
+            echo "::error::tag '$TAG' does not match the release tag whitelist"
+            exit 1
+          fi
+          test -f ".github/release-notes/${TAG}.md" || { echo "::error::release notes for $TAG missing"; exit 1; }
+          # Committed firmware and prebuilt tools must match their recorded
+          # sha256 before anything is packaged (audit F9). firmware sums
+          # cover the sysupgrade images; tools sums cover every prebuilt
+          # binary (kept in sync with docs/binary-inventory.txt by CI gates
+          # in the monorepo).
+          (cd firmware && sha256sum -c sha256sums)
+          (cd firmware/lite && sha256sum -c sha256sums)
+          sha256sum -c tools/sha256sums.txt
 
       - name: Assemble release assets from firmware/ and tools/
         env:
@@ -42,7 +71,8 @@ jobs:
           NOTES=".github/release-notes/${TAG}.md"
           test -f "$NOTES"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release_assets/* --clobber
+            echo "::error::release $TAG already exists; refusing to overwrite its assets (no clobber, audit F4/F9)"
+            exit 1
           else
             gh release create "$TAG" release_assets/* --target "$GITHUB_SHA" \
               --title "ZWRT G7615AV5 ${TAG} (Full + Lite + 免拆工具)" \

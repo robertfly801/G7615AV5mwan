@@ -67,6 +67,14 @@ jobs:
           fi
           sudo apt-get install -y "${AVAIL[@]}"
           dpkg-query -W -f='${Package} ${Version}\n' "${AVAIL[@]}" > apt-versions.txt
+          # F7: record the full installed-package set and key tool versions,
+          # not just the requested packages, so the build environment can be
+          # compared between runs (runner image itself is recorded via
+          # ImageOS/ImageVersion in build-inputs.json).
+          dpkg-query -W -f='${Package} ${Version}\n' | sort > apt-versions-full.txt
+          { gcc --version | head -n1; g++ --version | head -n1; python3 --version;
+            git --version; make --version | head -n1; ccache --version | head -n1;
+          } > tool-versions.txt
 
       - name: Stage in-repo firmware tree
         run: |
@@ -302,6 +310,23 @@ jobs:
           CONFIG_PACKAGE_luci-app-mwan3=y
           EOF
 
+          # F8: version string carries the upstream tag (from the lockfile
+          # ref_label, single source) and the CI build number, so a device
+          # can tell which candidate it runs. Unparsed ref_label fails closed.
+          UPSTREAM_TAG="$(python3 - <<'PY'
+          import json, re
+          label = json.load(open("../inputs.lock.json"))["components"]["firmware"]["ref_label"]
+          m = re.fullmatch(r"tag (v[0-9]{4}\.[0-9]{2}\.[0-9]{2}-[0-9a-f]{7,40})", label)
+          if not m:
+              raise SystemExit(f"::error::unparsed firmware ref_label: {label!r}")
+          print(m.group(1))
+          PY
+          )"
+          VERSION_STRING="${UPSTREAM_TAG}+mwan3.${GITHUB_RUN_NUMBER:-0}"
+          printf 'CONFIG_VERSION_NUMBER="%s"\nCONFIG_VERSION_CODE="%s"\n' \
+            "$VERSION_STRING" "${GITHUB_SHA:-unknown}" >> .config
+          echo "$VERSION_STRING" > ../version.txt
+          echo "version string: $VERSION_STRING"
           make defconfig
           python3 ../scripts/ci/check_product.py --expected ../scripts/ci/expected-packages.txt --config .config
           make download -j"$(nproc)"
@@ -313,6 +338,7 @@ jobs:
           cp -v bin/targets/zte/zx279133/*g7615av5*.manifest ../candidate_assets/zwrt-g7615av5-full-mwan3.manifest
           cp -v .config ../candidate_assets/build.config
           cp -v feeds.conf.default ../candidate_assets/feeds.conf.final
+          cp -v ../version.txt ../candidate_assets/version.txt
           CCACHE_DIR="$PWD/.ccache" ccache -s || true
 
       - name: Product gate (blocking)
@@ -322,29 +348,63 @@ jobs:
           set -euo pipefail
           python3 scripts/ci/check_product.py \
             --manifest candidate_assets/zwrt-g7615av5-full-mwan3.manifest \
-            --image candidate_assets/zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin
+            --image candidate_assets/zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin \
+            --bootweb-tree zwrt
           cd candidate_assets
-          cp ../inputs.lock.json ../apt-versions.txt ../apt-skipped.txt .
+          cp ../inputs.lock.json ../apt-versions.txt ../apt-skipped.txt \
+             ../apt-versions-full.txt ../tool-versions.txt .
           python3 - <<'PY'
-          import hashlib, json, os
+          import hashlib, json, os, re
           from pathlib import Path
           def sha(p):
               return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+          def pkg_versions(p):
+              out = {}
+              for ln in Path(p).read_text().splitlines():
+                  name, _, ver = ln.partition(" ")
+                  if not name or not ver:
+                      raise SystemExit(f"::error::unparsed apt version line in {p}: {ln!r}")
+                  out[name] = ver
+              if not out:
+                  raise SystemExit(f"::error::{p} parsed zero packages")
+              return out
+          # Runner label from the workflow file itself (single source);
+          # ImageOS/ImageVersion identify the actual floating image build.
+          wf = Path("../.github/workflows/build.yml").read_text()
+          m = re.search(r"^\s*runs-on:\s*(\S+)\s*$", wf, re.M)
+          if not m:
+              raise SystemExit("::error::runs-on not found in build.yml")
+          lock = json.loads(Path("inputs.lock.json").read_text())
           inputs = {
+              "schema": 2,
               "build_commit": os.environ["BUILD_SHA"],
+              "build_run_id": os.environ.get("GITHUB_RUN_ID", ""),
+              "build_run_number": os.environ.get("GITHUB_RUN_NUMBER", ""),
+              "build_run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+              "version_string": Path("version.txt").read_text().strip(),
+              "runner_label": m.group(1),
               "runner_image_os": os.environ.get("ImageOS", ""),
               "runner_image_version": os.environ.get("ImageVersion", ""),
+              "inputs_lock": lock,
               "inputs_lock_sha256": sha("inputs.lock.json"),
               "config_sha256": sha("build.config"),
               "feeds_final_sha256": sha("feeds.conf.final"),
+              "apt_versions": pkg_versions("apt-versions.txt"),
               "apt_versions_sha256": sha("apt-versions.txt"),
+              "apt_versions_full_sha256": sha("apt-versions-full.txt"),
+              "apt_skipped": [ln for ln in Path("apt-skipped.txt").read_text().splitlines() if ln],
+              "tool_versions": [ln for ln in Path("tool-versions.txt").read_text().splitlines() if ln],
               "manifest_sha256": sha("zwrt-g7615av5-full-mwan3.manifest"),
+              "image_sha256": sha("zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin"),
           }
+          if not inputs["runner_image_version"] or not inputs["version_string"]:
+              raise SystemExit("::error::runner image version or version string empty; refusing incomplete build-inputs.json")
           Path("build-inputs.json").write_text(json.dumps(inputs, indent=2, sort_keys=True) + "\n")
-          print(json.dumps(inputs, indent=2, sort_keys=True))
+          print("build-inputs.json keys:", sorted(inputs))
           PY
           sha256sum zwrt-* inputs.lock.json build-inputs.json build.config \
-            feeds.conf.final apt-versions.txt apt-skipped.txt > SHA256SUMS.txt
+            feeds.conf.final apt-versions.txt apt-skipped.txt apt-versions-full.txt \
+            tool-versions.txt version.txt > SHA256SUMS.txt
           ls -lh; cat SHA256SUMS.txt
 
       - name: Save caches (success only)

@@ -1,6 +1,6 @@
-# P1 (audit F7): actions are pinned by full SHA in inputs.lock.json;
-# Dependabot proposes bumps as reviewable PRs. A bump PR must update
-# inputs.lock.json and the workflow uses: lines together or CI gates fail.
+# F7: propose action pin bumps as PRs. Bumping a `uses:` SHA without the
+# matching inputs.lock.json github_actions entry fails check_gates.py, so
+# every bump is reviewed as a lockfile change, never merged blind.
 version: 2
 updates:
   - package-ecosystem: github-actions

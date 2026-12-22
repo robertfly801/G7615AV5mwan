@@ -17,7 +17,9 @@ build_full() {
 
   echo "[*] Installing luci-theme-winbox package (registered in LuCI, NOT set as default theme)"
   local wb_src="${WINBOX_SRC:-}"
-  if [ -z "$wb_src" ]; then
+  # A neighbouring local winbox checkout silently outranking the lockfile
+  # pin was audit F10: local sync is a NON-LOCKED input, opt-in only.
+  if [ -z "$wb_src" ] && [ "$ZWRT_UNLOCKED" = "1" ]; then
     for cand in "$REPO_DIR/../luci-theme-winbox" "${ZWRT_SRC:+$ZWRT_SRC/../luci-theme-winbox}"; do
       if [ -n "$cand" ] && [ -f "$cand/Makefile" ]; then
         wb_src="$cand"
@@ -28,7 +30,7 @@ build_full() {
   rm -rf "$BUILD_DIR/package/luci-theme-winbox"
   mkdir -p "$BUILD_DIR/package/luci-theme-winbox"
   if [ -n "$wb_src" ] && [ -f "$wb_src/Makefile" ]; then
-    echo "[*] Syncing local luci-theme-winbox from $wb_src"
+    echo "[!] NON-LOCKED: syncing local luci-theme-winbox from $wb_src (not the lockfile pin)"
     rsync -a --chmod=go-w \
       --exclude="/.git/" --exclude="/.github/" --exclude="/.re/" \
       --exclude="/dist/" --exclude="/docs/" --exclude="/screenshots/" --exclude="/tools/" \
@@ -43,8 +45,11 @@ build_full() {
       git -C "$BUILD_DIR/package/luci-theme-winbox" fetch -q --depth 1 origin "$wb_pin"
       git -C "$BUILD_DIR/package/luci-theme-winbox" checkout -q FETCH_HEAD
       [ "$(git -C "$BUILD_DIR/package/luci-theme-winbox" rev-parse HEAD)" = "$wb_pin" ] || { echo "[ERROR] winbox pin mismatch" >&2; exit 1; }
+    elif [ -f "${ZWRT_LOCK_FILE:-$REPO_DIR/../inputs.lock.json}" ] && [ "$ZWRT_UNLOCKED" != "1" ]; then
+      echo "[ERROR] inputs.lock.json present but luci-theme-winbox pin unreadable; refusing floating HEAD clone." >&2
+      exit 1
     else
-      echo "[!] WARNING: no inputs.lock.json pin; cloning luci-theme-winbox HEAD (floating, audit F1/F10)" >&2
+      echo "[!] WARNING: NON-LOCKED build; cloning luci-theme-winbox HEAD (floating, audit F1/F10)" >&2
       git clone --depth 1 "$WINBOX_REPO" "$BUILD_DIR/package/luci-theme-winbox"
     fi
     rm -rf "$BUILD_DIR/package/luci-theme-winbox/.git" "$BUILD_DIR/package/luci-theme-winbox/screenshots" "$BUILD_DIR/package/luci-theme-winbox/.re"
@@ -87,8 +92,11 @@ WBEOF
       git -C "$ovpn_luci_cache" checkout -q FETCH_HEAD
       [ "$(git -C "$ovpn_luci_cache" rev-parse HEAD)" = "$ovpn_pin" ] || { echo "[ERROR] openvpn pin mismatch" >&2; exit 1; }
     fi
+  elif [ -f "${ZWRT_LOCK_FILE:-$REPO_DIR/../inputs.lock.json}" ] && [ "$ZWRT_UNLOCKED" != "1" ]; then
+    echo "[ERROR] inputs.lock.json present but coolsnowwolf-luci pin unreadable; refusing floating branch." >&2
+    exit 1
   elif [ ! -d "$ovpn_luci_cache/.git" ]; then
-    echo "[!] WARNING: no inputs.lock.json pin; openvpn from floating branch openwrt-25.12 (audit F1/F10)" >&2
+    echo "[!] WARNING: NON-LOCKED build; openvpn from floating branch openwrt-25.12 (audit F1/F10)" >&2
     rm -rf "$ovpn_luci_cache"
     git clone --depth 1 --no-checkout --filter=blob:none --sparse -b openwrt-25.12 https://github.com/coolsnowwolf/luci.git "$ovpn_luci_cache"
     git -C "$ovpn_luci_cache" sparse-checkout set applications/luci-app-openvpn-server

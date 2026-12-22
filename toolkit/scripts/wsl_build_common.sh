@@ -6,12 +6,18 @@
 # the same firmware as CI, straight from a fresh clone of this repo:
 #   1. installs the apt build dependencies (needs root or sudo; skipped once present)
 #   2. compiles as a NON-root user (OpenWrt refuses to build as root)
-#   3. clones / updates vhu231/ZWRT-Mod@next (fxfall/ZWRT plus our FTTR master/slave
-#      and other changes) in a Linux-filesystem build dir
+#   3. clones / updates the ZWRT source in a Linux-filesystem build dir:
+#      inside the pinned monorepo, the firmware commit from
+#      ../inputs.lock.json (locked, audit F10); floating branch/local tree
+#      only with ZWRT_UNLOCKED=1, announced as a NON-LOCKED build
 #   4. copies the images back into <this repo>/firmware/ with the canonical
 #      names the flashing scripts expect, and regenerates sha256sums
 #
 # Optional environment overrides:
+#   ZWRT_UNLOCKED=1   allow floating inputs (branch/local tree/env repo
+#                     overrides); output is a NON-LOCKED build, not identical
+#                     to a CI candidate. Required for every override below
+#                     when ../inputs.lock.json exists.
 #   ZWRT_SRC=/path    build from an existing local ZWRT tree (rsync'ed into BUILD_DIR)
 #                     instead of cloning, e.g. ZWRT_SRC=/mnt/c/src/ZWRT-Mod
 #   ZWRT_REPO=url     source git URL       (default https://github.com/vhu231/ZWRT-Mod.git)
@@ -27,6 +33,14 @@ export LANG="C.UTF-8"
 export LC_ALL="C.UTF-8"
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Remember which overrides the caller explicitly set, before defaults are
+# applied: with a lockfile present they require ZWRT_UNLOCKED=1 (audit F10).
+ZWRT_OVERRIDE_SET=""
+for _v in ZWRT_REPO ZWRT_BRANCH ZWRT_SRC WINBOX_REPO WINBOX_SRC; do
+  if [ -n "${!_v+x}" ]; then ZWRT_OVERRIDE_SET="$ZWRT_OVERRIDE_SET $_v"; fi
+done
+unset _v
+ZWRT_UNLOCKED="${ZWRT_UNLOCKED:-0}"
 ZWRT_REPO="${ZWRT_REPO:-https://github.com/vhu231/ZWRT-Mod.git}"
 ZWRT_BRANCH="${ZWRT_BRANCH:-next}"
 ZWRT_SRC="${ZWRT_SRC:-}"
@@ -37,14 +51,21 @@ JOBS="${JOBS:-$(nproc)}"
 ZWRT_MARKER=".git/zwrt-g7615av5-build"
 ZWRT_OUT_SUBDIR="bin/targets/zte/zx279133"
 export REPO_DIR ZWRT_REPO ZWRT_BRANCH ZWRT_SRC WINBOX_REPO WINBOX_SRC JOBS ZWRT_MARKER ZWRT_OUT_SUBDIR
+export ZWRT_UNLOCKED
 
-# P1 (audit F10): when this toolkit lives inside the pinned source
+# P1/P2 (audit F10): when this toolkit lives inside the pinned source
 # collection, inputs.lock.json one level up is the single source for
-# external inputs. Local builds that follow floating refs must say so.
+# external inputs. Default local builds follow the lockfile (firmware
+# commit included); floating refs need explicit ZWRT_UNLOCKED=1 and are
+# announced as NON-LOCKED. Without a lockfile (standalone toolkit clone)
+# the historical floating behaviour remains, also announced.
 ZWRT_LOCK_FILE="$REPO_DIR/../inputs.lock.json"
 zwrt_lock_pin() {  # $1 = external_build_inputs key; prints commit or nothing
-  [ -f "$ZWRT_LOCK_FILE" ] || return 0
-  python3 - "$ZWRT_LOCK_FILE" "$1" <<'PY'
+  # ZWRT_LOCK_FILE may be unset inside zwrt_as_builder's env -i; REPO_DIR is
+  # always passed, so derive the path from it.
+  local lock="${ZWRT_LOCK_FILE:-$REPO_DIR/../inputs.lock.json}"
+  [ -f "$lock" ] || return 0
+  python3 - "$lock" "$1" <<'PY'
 import json, sys
 try:
     print(json.load(open(sys.argv[1]))["external_build_inputs"][sys.argv[2]]["commit"])
@@ -52,10 +73,43 @@ except Exception:
     pass
 PY
 }
+zwrt_lock_component() {  # $1 = components key, $2 = field; prints value or nothing
+  local lock="${ZWRT_LOCK_FILE:-$REPO_DIR/../inputs.lock.json}"
+  [ -f "$lock" ] || return 0
+  python3 - "$lock" "$1" "$2" <<'PY'
+import json, sys
+try:
+    print(json.load(open(sys.argv[1]))["components"][sys.argv[2]][sys.argv[3]])
+except Exception:
+    pass
+PY
+}
+ZWRT_LOCKED_COMMIT=""
+ZWRT_LOCKED_REPO=""
 if [ -f "$ZWRT_LOCK_FILE" ]; then
-  echo "[!] NON-LOCKED local build: ZWRT source follows $ZWRT_REPO@$ZWRT_BRANCH (floating),"
-  echo "[!] not the firmware pin in inputs.lock.json. CI candidate builds are the locked path;"
-  echo "[!] do not treat local output as identical to a CI candidate."
+  ZWRT_LOCKED_COMMIT="$(zwrt_lock_component firmware commit)"
+  ZWRT_LOCKED_REPO="$(zwrt_lock_component firmware repo)"
+  if [ -z "$ZWRT_LOCKED_COMMIT" ] || [ -z "$ZWRT_LOCKED_REPO" ]; then
+    echo "[ERROR] $ZWRT_LOCK_FILE exists but components.firmware pin is unreadable; refusing to fall back to floating inputs." >&2
+    exit 1
+  fi
+  if [ "$ZWRT_UNLOCKED" != "1" ] && [ -n "$ZWRT_OVERRIDE_SET" ]; then
+    echo "[ERROR] Floating-input override(s) set:$ZWRT_OVERRIDE_SET" >&2
+    echo "[ERROR] With inputs.lock.json present these need ZWRT_UNLOCKED=1 (NON-LOCKED build), or unset them for the locked build." >&2
+    exit 1
+  fi
+fi
+export ZWRT_LOCKED_COMMIT ZWRT_LOCKED_REPO
+if [ -n "$ZWRT_LOCKED_COMMIT" ] && [ "$ZWRT_UNLOCKED" != "1" ]; then
+  echo "[+] LOCKED local build: ZWRT source pinned to $ZWRT_LOCKED_REPO@$ZWRT_LOCKED_COMMIT"
+  echo "[+] (inputs.lock.json components.firmware; external inputs pinned likewise)."
+else
+  echo "[!] ============================================================"
+  echo "[!] NON-LOCKED local build: ZWRT source follows $ZWRT_REPO@$ZWRT_BRANCH (floating)"
+  echo "[!] or a local tree; output is NOT identical to a CI candidate and"
+  echo "[!] must not be treated as the locked firmware. Set no overrides"
+  echo "[!] (and no ZWRT_UNLOCKED) inside the monorepo for the locked build."
+  echo "[!] ============================================================"
 fi
 
 # Same package set as CI ("Install ZWRT build dependencies"), with virtual package names
@@ -166,6 +220,8 @@ zwrt_as_builder() {
     "REPO_DIR=$REPO_DIR" "BUILD_DIR=$BUILD_DIR" "JOBS=$JOBS" "ZWRT_SRC=$ZWRT_SRC" "ZWRT_REPO=$ZWRT_REPO"
     "WINBOX_SRC=$WINBOX_SRC" "WINBOX_REPO=$WINBOX_REPO"
     "ZWRT_BRANCH=$ZWRT_BRANCH" "ZWRT_MARKER=$ZWRT_MARKER" "ZWRT_OUT_SUBDIR=$ZWRT_OUT_SUBDIR"
+    "ZWRT_UNLOCKED=$ZWRT_UNLOCKED" "ZWRT_LOCKED_COMMIT=$ZWRT_LOCKED_COMMIT"
+    "ZWRT_LOCKED_REPO=$ZWRT_LOCKED_REPO"
   )
   if command -v runuser >/dev/null 2>&1; then
     (cd / && runuser -u "$BUILD_USER" -- env -i "${envs[@]}" bash -c "$script")
@@ -220,15 +276,32 @@ print(f"[+] Normalized git file modes on {fixed} file(s)")
 PY
     fi
   elif [ -f "$BUILD_DIR/$ZWRT_MARKER" ]; then
-    echo "[*] Updating $BUILD_DIR to $ZWRT_REPO@$ZWRT_BRANCH (keeping dl/, staging_dir/ and build_dir/ for a faster rebuild)"
-    git -C "$BUILD_DIR" fetch --depth 1 "$ZWRT_REPO" "$ZWRT_BRANCH"
+    if [ -n "$ZWRT_LOCKED_COMMIT" ] && [ "$ZWRT_UNLOCKED" != "1" ]; then
+      echo "[*] Updating $BUILD_DIR to locked $ZWRT_LOCKED_REPO@$ZWRT_LOCKED_COMMIT (keeping dl/, staging_dir/ and build_dir/ for a faster rebuild)"
+      git -C "$BUILD_DIR" fetch --depth 1 "https://github.com/$ZWRT_LOCKED_REPO.git" "$ZWRT_LOCKED_COMMIT"
+    else
+      echo "[*] Updating $BUILD_DIR to $ZWRT_REPO@$ZWRT_BRANCH (NON-LOCKED, keeping dl/, staging_dir/ and build_dir/ for a faster rebuild)"
+      git -C "$BUILD_DIR" fetch --depth 1 "$ZWRT_REPO" "$ZWRT_BRANCH"
+    fi
     # Also reverts the previous run's edits (fs.mk fix, appended extra feeds, custom overlay).
     git -C "$BUILD_DIR" reset --hard FETCH_HEAD
+    if [ -n "$ZWRT_LOCKED_COMMIT" ] && [ "$ZWRT_UNLOCKED" != "1" ]; then
+      [ "$(git -C "$BUILD_DIR" rev-parse HEAD)" = "$ZWRT_LOCKED_COMMIT" ] || { echo "[ERROR] ZWRT source pin mismatch" >&2; exit 1; }
+    fi
     git -C "$BUILD_DIR" clean -fd -e package/feeds package/
     rm -rf "$BUILD_DIR/files"
   elif [ -z "$(ls -A "$BUILD_DIR")" ]; then
-    echo "[*] Cloning $ZWRT_REPO@$ZWRT_BRANCH into $BUILD_DIR"
-    git clone --depth 1 -b "$ZWRT_BRANCH" "$ZWRT_REPO" "$BUILD_DIR"
+    if [ -n "$ZWRT_LOCKED_COMMIT" ] && [ "$ZWRT_UNLOCKED" != "1" ]; then
+      echo "[*] Fetching locked $ZWRT_LOCKED_REPO@$ZWRT_LOCKED_COMMIT into $BUILD_DIR"
+      git init -q "$BUILD_DIR"
+      git -C "$BUILD_DIR" remote add origin "https://github.com/$ZWRT_LOCKED_REPO.git"
+      git -C "$BUILD_DIR" fetch -q --depth 1 origin "$ZWRT_LOCKED_COMMIT"
+      git -C "$BUILD_DIR" checkout -q FETCH_HEAD
+      [ "$(git -C "$BUILD_DIR" rev-parse HEAD)" = "$ZWRT_LOCKED_COMMIT" ] || { echo "[ERROR] ZWRT source pin mismatch" >&2; exit 1; }
+    else
+      echo "[*] Cloning $ZWRT_REPO@$ZWRT_BRANCH into $BUILD_DIR (NON-LOCKED)"
+      git clone --depth 1 -b "$ZWRT_BRANCH" "$ZWRT_REPO" "$BUILD_DIR"
+    fi
     touch "$BUILD_DIR/$ZWRT_MARKER"
   else
     cat >&2 <<EOF
@@ -313,8 +386,11 @@ zwrt_add_third_feed() {
     pin="$(zwrt_lock_pin openwrt-third)"
     if [ -n "$pin" ]; then
       echo "src-git third https://github.com/jjm2473/openwrt-third.git^$pin" >> feeds.conf.default
+    elif [ -f "${ZWRT_LOCK_FILE:-$REPO_DIR/../inputs.lock.json}" ] && [ "$ZWRT_UNLOCKED" != "1" ]; then
+      echo "[ERROR] inputs.lock.json present but openwrt-third pin unreadable; refusing floating ;main feed." >&2
+      exit 1
     else
-      echo "[!] WARNING: no inputs.lock.json pin; third feed follows floating ;main (audit F1/F10)" >&2
+      echo "[!] WARNING: NON-LOCKED build; third feed follows floating ;main (audit F1/F10)" >&2
       echo 'src-git third https://github.com/jjm2473/openwrt-third.git;main' >> feeds.conf.default
     fi
   fi
@@ -332,6 +408,20 @@ zwrt_make_image() {
     (set +o pipefail; yes "" | make target/linux/compile -j"$JOBS") || make target/linux/compile -j"$JOBS" < /dev/null
   fi
   (set +o pipefail; yes "" | make -j"$JOBS") || make -j"$JOBS" < /dev/null
+  # Audit M2: same product assertions as CI, when this toolkit lives
+  # inside the source collection (standalone toolkit clones have no
+  # scripts/ci and skip with a warning, never silently).
+  if [ -f "$REPO_DIR/../scripts/ci/check_product.py" ]; then
+    local _imgs=() _img
+    mapfile -t _imgs < <(compgen -G "$BUILD_DIR/$ZWRT_OUT_SUBDIR/*g7615av5*squashfs-sysupgrade.bin" || true)
+    [ "${#_imgs[@]}" -eq 1 ] || zwrt_die "expected exactly one sysupgrade image for product gate, found ${#_imgs[@]}"
+    _img="${_imgs[0]}"
+    python3 "$REPO_DIR/../scripts/ci/check_product.py" \
+      --bootweb-tree "$BUILD_DIR" --image "$_img" \
+      || zwrt_die "product gate failed (BootWeb support assertions)"
+  else
+    echo "[!] WARNING: scripts/ci/check_product.py not found; BootWeb product assertions skipped (standalone toolkit)"
+  fi
 }
 
 # ---------------------------------------------------------------------------------------
