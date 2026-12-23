@@ -45,9 +45,9 @@ jobs:
           PKGS=(
             ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential
             bzip2 ccache clang cmake cpio curl device-tree-compiler fastjar flex gawk gettext
-            git gnutls-dev gperf haveged help2man intltool libelf-dev libglib2.0-dev
-            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev
-            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz
+            git libgnutls28-dev gperf haveged help2man intltool libelf-dev libglib2.0-dev
+            libgmp-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev
+            libreadline-dev libssl-dev libtool libyaml-dev lld llvm lrzsz
             ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply
             python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools
             subversion swig texinfo unzip vim wget xmlto xxd zlib1g-dev zstd file
@@ -66,7 +66,47 @@ jobs:
             echo "::warning::apt packages unavailable on this runner image: ${SKIPPED[*]}"
           fi
           sudo apt-get install -y "${AVAIL[@]}"
-          dpkg-query -W -f='${Package} ${Version}\n' "${AVAIL[@]}" > apt-versions.txt
+          # Record requested package versions. Virtual packages (e.g.
+          # gnutls-dev) have no dpkg version of their own; resolve them to
+          # the installed provider instead of emitting an empty version.
+          # Fail closed here, before the long build, if any requested
+          # package resolves to neither itself nor an installed provider.
+          printf '%s\n' "${AVAIL[@]}" > apt-requested.txt
+          python3 - <<'PYEOF'
+          import subprocess, sys
+          def dpkg_version(pkg):
+              r = subprocess.run(["dpkg-query","-W","-f=${Version}",pkg],
+                                 capture_output=True, text=True)
+              return r.stdout.strip() if r.returncode == 0 else ""
+          def providers(pkg):
+              r = subprocess.run(["apt-cache","showpkg",pkg],
+                                 capture_output=True, text=True)
+              out, in_rev = [], False
+              for ln in r.stdout.splitlines():
+                  if ln.startswith("Reverse Provides:"):
+                      in_rev = True; continue
+                  if in_rev:
+                      parts = ln.split()
+                      if parts: out.append(parts[0])
+              return out
+          lines = []
+          for pkg in open("apt-requested.txt").read().split():
+              ver = dpkg_version(pkg)
+              if ver:
+                  lines.append(f"{pkg} {ver}")
+                  continue
+              resolved = None
+              for prov in providers(pkg):
+                  pv = dpkg_version(prov)
+                  if pv:
+                      resolved = f"{pkg} {prov} {pv}"
+                      break
+              if not resolved:
+                  sys.exit(f"::error::apt package {pkg} has no version and no installed provider (virtual package unresolved)")
+              lines.append(resolved)
+          open("apt-versions.txt","w").write("\n".join(lines) + "\n")
+          print(f"apt-versions.txt: {len(lines)} packages recorded")
+          PYEOF
           # F7: record the full installed-package set and key tool versions,
           # not just the requested packages, so the build environment can be
           # compared between runs (runner image itself is recorded via
