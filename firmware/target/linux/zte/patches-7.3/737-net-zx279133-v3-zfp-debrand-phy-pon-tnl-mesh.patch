@@ -2037,6 +2037,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +	u32 o5_stall_recoveries;
 +	u32 deactivate_cnt;
 +	u32 disable_sn_cnt;
++	unsigned long bcast_deactivate_jiffies; /* F3-12 first broadcast */
 +	u8 last_loid_auth_status;
 +	u16 last_omcc_onu_id;
 +	u32 last_ugem_c4;
@@ -2839,7 +2840,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 +}
 --- a/drivers/net/ethernet/zte/zx279133-pon.c
 +++ b/drivers/net/ethernet/zte/zx279133-pon.c
-@@ -44,223 +44,7 @@
+@@ -44,224 +44,7 @@
  #include <linux/workqueue.h>
  #include <uapi/linux/zte_pon.h>
  
@@ -2997,6 +2998,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
 -	u32 o5_stall_recoveries;
 -	u32 deactivate_cnt;
 -	u32 disable_sn_cnt;
+-	unsigned long bcast_deactivate_jiffies; /* F3-12 first broadcast */
 -	u8 last_loid_auth_status;
 -	u16 last_omcc_onu_id;
 -	u32 last_ugem_c4;
