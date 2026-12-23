@@ -394,6 +394,55 @@ else:
     if seen_sections == 0:
         err("mwan3 default config: no interface/rule sections parsed")
 
+# Patch hunk line-count consistency (2026-12-23): a hand-edited patch
+# whose @@ counts lag the body truncates silently at apply time (737
+# pon.h lost its final #endif). Every hunk in the zte kernel patches
+# must declare exactly the old/new body lines present; excess +/- body
+# lines after a hunk and unparsed @@ lines fail closed, never skip.
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+patch_files = sorted((ROOT / "firmware" / "target" / "linux" / "zte").glob("patches-*/*.patch"))
+if not patch_files:
+    err("no zte kernel patches found under firmware/target/linux/zte/patches-*/")
+for pf in patch_files:
+    rel = pf.relative_to(ROOT).as_posix()
+    plines = pf.read_text(errors="surrogateescape").splitlines()
+    i = 0
+    while i < len(plines):
+        if not plines[i].startswith("@@"):
+            i += 1
+            continue
+        m = HUNK.match(plines[i])
+        if not m:
+            err(f"{rel}:{i + 1}: unparsed hunk header: {plines[i]!r}")
+            i += 1
+            continue
+        want_old = int(m.group(2)) if m.group(2) is not None else 1
+        want_new = int(m.group(4)) if m.group(4) is not None else 1
+        i += 1
+        got_old = got_new = 0
+        while i < len(plines) and (got_old < want_old or got_new < want_new):
+            ln = plines[i]
+            if ln.startswith("\\"):
+                i += 1
+                continue
+            if ln.startswith("+"):
+                got_new += 1
+            elif ln.startswith("-"):
+                got_old += 1
+            elif ln.startswith(" ") or ln == "":
+                got_old += 1
+                got_new += 1
+            else:
+                break
+            i += 1
+        if got_old != want_old or got_new != want_new:
+            err(
+                f"{rel}: hunk @@ -{m.group(1)},{want_old} +{m.group(3)},{want_new} @@ "
+                f"body old={got_old} new={got_new}"
+            )
+        if i < len(plines) and plines[i][:1] in "+-" and not plines[i].startswith(("+++", "---")):
+            err(f"{rel}:{i + 1}: excess body line after hunk (declared counts truncate the patch): {plines[i][:60]!r}")
+
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():
         err(f"missing component directory: {required} (run bootstrap-import)")

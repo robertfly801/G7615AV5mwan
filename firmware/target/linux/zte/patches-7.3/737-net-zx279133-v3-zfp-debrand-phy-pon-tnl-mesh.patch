@@ -1865,7 +1865,7 @@ Signed-off-by: ZWRT Team <dev@zwrt.org>
  MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/net/ethernet/zte/zx279133-pon.h
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,257 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef __ZX279133_PON_H
 +#define __ZX279133_PON_H
