@@ -331,8 +331,19 @@ jobs:
           python3 ../scripts/ci/check_product.py --expected ../scripts/ci/expected-packages.txt --config .config
           make download -j"$(nproc)"
           bash ../toolkit/scripts/apply_bootweb_support.sh --with-userland .
-          (set +o pipefail; yes "" | make target/linux/compile -j"$(nproc)") || make target/linux/compile -j"$(nproc)" < /dev/null
-          make -j"$(nproc)" < /dev/null
+          # On failure rerun single-threaded verbose so the root cause is
+          # in the log (a plain retry only repeats "failed to build").
+          if ! (set +o pipefail; yes "" | make target/linux/compile -j"$(nproc)"); then
+            echo "::error::target/linux/compile failed; rerunning -j1 V=s"
+            make target/linux/compile -j1 V=s < /dev/null || true
+            for f in logs/target/linux/*.txt; do [ -f "$f" ] && { echo "== $f"; tail -n 200 "$f"; }; done
+            exit 1
+          fi
+          if ! make -j"$(nproc)" < /dev/null; then
+            echo "::error::full make failed; rerunning -j1 V=s"
+            make -j1 V=s < /dev/null || true
+            exit 1
+          fi
           mkdir -p ../candidate_assets
           cp -v bin/targets/zte/zx279133/*g7615av5*squashfs-sysupgrade.bin ../candidate_assets/zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin
           cp -v bin/targets/zte/zx279133/*g7615av5*.manifest ../candidate_assets/zwrt-g7615av5-full-mwan3.manifest
