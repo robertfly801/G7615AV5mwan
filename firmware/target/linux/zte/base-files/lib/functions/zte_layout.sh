@@ -33,7 +33,19 @@
 # zte_layout_classify_ubi <offset_hex> <size_hex>
 # Echoes layout id for a ubi MTD geometry, or "unknown".
 zte_layout_classify_ubi() {
-	case "$1:$2" in
+	# An unreadable offset must never match a dedicated-* wildcard:
+	# geometry is only trusted when both halves were actually read.
+	case "$1" in ''|*[!0-9a-f]*) echo "unknown"; return ;; esac
+	case "$2" in ''|*[!0-9a-f]*) echo "unknown"; return ;; esac
+	# /proc/mtd prints size as %08x (zero-padded, e.g. 0b900000) while
+	# the table below is unpadded; without normalising, no geometry
+	# under 256MiB ever matched on real hardware and every layout
+	# fell through to unknown/shared-volumes (found by offline-test
+	# harness with a padded fixture, 2026-12-23).
+	local _o="$1" _s="$2"
+	while case "$_o" in 0?*) true ;; *) false ;; esac; do _o="${_o#0}"; done
+	while case "$_s" in 0?*) true ;; *) false ;; esac; do _s="${_s#0}"; done
+	case "$_o:$_s" in
 	4700000:b900000) echo "bootweb-185" ;;
 	2700000:d900000) echo "legacy-217" ;;
 	2c00000:1d000000) echo "g100-464" ;;
@@ -64,8 +76,17 @@ zte_mtd_info() {
 		name="${name%\"}"; name="${name#\"}"
 		[ "$name" = "$want" ] || continue
 		off="$(cat "/sys/class/mtd/mtd${idx}/offset" 2>/dev/null)"
-		case "$off" in ''|*[!0-9]*) off=0 ;; esac
-		printf '%s %x %s\n' "$idx" "$off" "$size"
+		case "$off" in
+		''|*[!0-9]*)
+			# Offset unknown: report it as such. Substituting 0 let a
+			# shared geometry match a dedicated-* size wildcard and
+			# grant formatting permission (offline-test F2).
+			printf '%s ? %s\n' "$idx" "$size"
+			;;
+		*)
+			printf '%s %x %s\n' "$idx" "$off" "$size"
+			;;
+		esac
 		return 0
 	done < /proc/mtd
 	return 1
@@ -77,6 +98,24 @@ zte_ubi_volumes() {
 	for f in "/sys/class/ubi/$1"_*/name; do
 		[ -r "$f" ] && cat "$f" 2>/dev/null
 	done
+}
+
+# zte_ubi_dev_for_mtd <mtd_idx> : echoes attached ubi device (ubiN)
+# whose mtd_num matches, or empty. Volume enumeration must use the
+# device actually attached to this MTD: hardcoding ubi0 missed the
+# volume set when the same MTD attached as ubi1, which could fake a
+# dedicated-overlay classification (offline-test F2).
+zte_ubi_dev_for_mtd() {
+	local d
+	for d in /sys/class/ubi/ubi*; do
+		[ -r "$d/mtd_num" ] || continue
+		case "${d##*/}" in *_*) continue ;; esac
+		if [ "$(cat "$d/mtd_num" 2>/dev/null)" = "$1" ]; then
+			echo "${d##*/}"
+			return 0
+		fi
+	done
+	return 1
 }
 
 # zte_layout_probe
@@ -118,7 +157,14 @@ zte_layout_probe() {
 	ZTE_UBI_MTD="$idx"; ZTE_UBI_OFFSET="$off"; ZTE_UBI_SIZE="$size"
 	ZTE_LAYOUT_ID="$(zte_layout_classify_ubi "$off" "$size")"
 
-	vols="$(zte_ubi_volumes "ubi0")"
+	# Enumerate volumes on the device attached to THIS ubi MTD. If it
+	# is not attached at all the volume set is unknown and geometry
+	# alone decides (dedicated-overlay formatting of a corrupt/empty
+	# ubi depends on that); an attached device is always enumerated.
+	local ubidev
+	ubidev="$(zte_ubi_dev_for_mtd "$idx")"
+	vols=""
+	[ -n "$ubidev" ] && vols="$(zte_ubi_volumes "$ubidev")"
 	for v in $vols; do
 		case "$v" in
 			kernel) ZTE_HAS_KERNEL_VOL=1 ;;

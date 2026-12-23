@@ -443,6 +443,36 @@ for pf in patch_files:
         if i < len(plines) and plines[i][:1] in "+-" and not plines[i].startswith(("+++", "---")):
             err(f"{rel}:{i + 1}: excess body line after hunk (declared counts truncate the patch): {plines[i][:60]!r}")
 
+# Sysupgrade fail-closed discipline (offline-test F1-F6, 2026-12-23):
+# the generic partition-name path must stay behind the layout gate,
+# the single-slot writer must not regress to an eval producer string,
+# and layout classification must not trust an unread offset or a
+# hardcoded ubi0 volume enumeration. Counterexamples: each pattern
+# below matches the pre-fix code and fails this gate.
+_ss_platform = ROOT / "firmware/target/linux/zte/base-files/lib/upgrade/platform.sh"
+_ss_layout = ROOT / "firmware/target/linux/zte/base-files/lib/functions/zte_layout.sh"
+for _p, _needles, _banned in (
+    (_ss_platform,
+     ("zte_layout_gate || return 74", "unknown|shared-volumes",
+      "zte_ss_config_state", "capacity unverifiable"),
+     ('eval "$producer"', ". /lib/functions/zte_layout.sh 2>/dev/null && zte_layout_probe")),
+    (_ss_layout,
+     ("zte_ubi_dev_for_mtd", "*[!0-9a-f]*", "/proc/mtd prints size as %08x"),
+     ('zte_ubi_volumes "ubi0"', "off=0")),
+):
+    if not _p.is_file():
+        err(f"sysupgrade gate: {_p.relative_to(ROOT)} missing")
+        continue
+    _t = _p.read_text()
+    for _n in _needles:
+        if _n not in _t:
+            err(f"sysupgrade gate: {_p.name} lost fail-closed marker {_n!r}")
+    for _b in _banned:
+        if _b in _t:
+            err(f"sysupgrade gate: {_p.name} regressed to banned pattern {_b!r}")
+if _ss_platform.is_file() and _ss_platform.read_text().count("zte_layout_gate || return 74") != 2:
+    err("sysupgrade gate: layout gate must guard both check and do paths exactly")
+
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():
         err(f"missing component directory: {required} (run bootstrap-import)")
