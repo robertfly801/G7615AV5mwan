@@ -501,6 +501,26 @@ _up_checks = (
      ("export CONFFILES=/tmp/sysupgrade.conffiles\n",)),
     ("packages/mwan3/mwan3/files/etc/init.d/mwan3",
      ("service_running || return 0",), ("service_running || exit 0",)),
+    # P2 cherry-pick (2026-12-24, ZWRT-Mod PR#6/#7 closed unmerged):
+    # PON mgmt VLAN + OLT time default off in every place the default
+    # lives; 798 security patch present with SRCU domain.
+    ("firmware/package/zte/zte-pon-tools/files/pon.config",
+     ("option mgmt_vlan 'off'", "option olt_time '0'"),
+     ("option mgmt_vlan 'auto'", "option olt_time '1'")),
+    ("firmware/package/zte/zte-pon-tools/files/98_zte-pon-mgmt-vlan",
+     ("pon.main.mgmt_vlan='off'",), ("pon.main.mgmt_vlan='auto'",)),
+    ("firmware/package/zte/zte-pon-tools/src/uci_cfg.c",
+     ("out->mgmt_vlan = ZTE_MGMT_VLAN_OFF;", "out->olt_time = false;"),
+     ("out->mgmt_vlan = ZTE_MGMT_VLAN_AUTO;", "out->olt_time = true;")),
+    ("firmware/package/zte/zte-pon-tools/files/zte-pon-debug",
+     ("pon.main.mgmt_vlan || echo off",), ("pon.main.mgmt_vlan || echo auto",)),
+    ("firmware/package/zte/luci-app-zte-pon/root/usr/share/rpcd/ucode/luci.zte-pon",
+     ("'olt_time') || '0'", "'mgmt_vlan') || 'off'"),
+     ("'olt_time') || '1'", "'mgmt_vlan') || 'auto'")),
+    ("firmware/target/linux/zte/patches-7.3/798-net-zx279133-security-and-concurrency-fixes.patch",
+     ("zx279133_wifi_primary_srcu", "zfp_6in4_info_lock",
+      "CAP_NET_ADMIN", "G7615AV5mwan cherry-pick note"),
+     ("zx279133_np_reorder_diag_snap(struct",)),
 )
 for _rel, _needles, _banned in _up_checks:
     _p = ROOT / _rel

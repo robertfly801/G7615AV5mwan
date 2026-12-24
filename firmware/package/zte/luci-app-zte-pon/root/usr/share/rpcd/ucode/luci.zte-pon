@@ -938,8 +938,8 @@ function build_hw_regs() {
 	const omci_tx = c.get('pon', 'main', 'omci_tx_mode') || '5';
 	const omci_ik = c.get('pon', 'main', 'omci_ik_mode') || '1';
 	const mcast_gem = c.get('pon', 'main', 'mcast_gem') || 'auto';
-	const olt_time = c.get('pon', 'main', 'olt_time') || '1';
-	const mgmt_vlan = c.get('pon', 'main', 'mgmt_vlan') || 'auto';
+	const olt_time = c.get('pon', 'main', 'olt_time') || '0';
+	const mgmt_vlan = c.get('pon', 'main', 'mgmt_vlan') || 'off';
 	const pon_in_lan = access('/sys/class/net/br-lan/brif/pon') ? '1' : '0';
 	const l2br_untagged = read_trim('/sys/module/npu_pon/parameters/l2br_gpon_untagged_state') ||
 		read_trim('/sys/module/npu_pon/parameters/l2br_gpon_untagged') || 'n/a';

@@ -705,7 +705,7 @@ return view.extend({
 		o.value('1', _('On (OLT Sends Local Time)'));
 		o.value('utc', _('On (OLT Sends UTC)'));
 		o.value('0', _('Disabled'));
-		o.default = '1';
+		o.default = '0';
 		o.rmempty = false;
 		/* zte-pond accepts olt_time 0/1/utc, plus olt_time_utc=1 as an alias for utc */
 		o.cfgvalue = function(section_id) {
@@ -745,7 +745,7 @@ return view.extend({
 		o.value('auto', _('Auto (ZWRT FTTR Master Only)'));
 		o.value('off', _('Off (Ignore)'));
 		o.value('any', _('Any OLT'));
-		o.default = 'auto';
+		o.default = 'off';
 		o.rmempty = true;
 
 		var self = this;
