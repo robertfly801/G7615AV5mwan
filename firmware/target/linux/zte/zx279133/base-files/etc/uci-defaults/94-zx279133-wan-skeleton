@@ -21,7 +21,12 @@
 #   wan2 (DHCP on lan1) are created disabled. The user fills in the
 #   PPPoE account / enables PON, then enables wan; for wan2 they must
 #   first remove lan1 from br-lan ports, then enable wan2. wan6
-#   (@wan, dhcpv6) waits on wan and needs no separate enable.
+#   (@wan, dhcpv6) and wan26 (@wan2, dhcpv6) wait on their parent and
+#   need no separate enable. Carrier-generic: either WAN may use
+#   PPPoE/DHCP/static (change proto in LuCI; wan2 PPPoE on lan1 is a
+#   first-class dual-dial setup, not a hack), and a carrier VLAN tag
+#   is expressed by changing device to pon.<vid> / lan1.<vid>.
+#   Single-WAN users never enable wan2 and lan1 stays a LAN port.
 # - wan/wan2 carry `option zte_wan_role 'wan'` (audit N-12): the
 #   hardware WAN role is declared, not inferred from firewall zone
 #   membership, so re-zoning them later cannot silently drop it.
@@ -36,7 +41,9 @@
 [ -d /proc/device-tree/soc/ethernet@19000000/pon ] || \
 [ -c /dev/zte-pon ] || exit 0
 [ -f /etc/config/network ] || exit 0
-[ "$(uci -q get network.globals.zte_wan_skeleton)" = "1" ] && exit 0
+# Marker v2 added wan26; v1 installs re-run once to fill it in
+# (fill-missing rules below still never overwrite user config).
+[ "$(uci -q get network.globals.zte_wan_skeleton)" = "2" ] && exit 0
 
 changed=0
 
@@ -76,6 +83,14 @@ if [ -e /sys/firmware/devicetree/base/soc/ethernet@19000000/zte,companion-lan ] 
 		EOI
 		changed=1
 	fi
+	if [ -z "$(uci -q get network.wan26)" ]; then
+		uci -q batch <<-'EOI'
+			set network.wan26=interface
+			set network.wan26.device='@wan2'
+			set network.wan26.proto='dhcpv6'
+		EOI
+		changed=1
+	fi
 fi
 
 # Put the skeleton interfaces in the wan firewall zone up front, so
@@ -86,7 +101,7 @@ if [ -f /etc/config/firewall ]; then
 		sed -n 's/^firewall\.\([^.=]*\)=zone$/\1/p'); do
 		[ "$(uci -q get "firewall.$sec.name")" = "wan" ] || continue
 		nets=" $(uci -q get "firewall.$sec.network") "
-		for net in wan wan6 wan2; do
+		for net in wan wan6 wan2 wan26; do
 			[ -n "$(uci -q get "network.$net")" ] || continue
 			case "$nets" in
 				*" $net "*) ;;
@@ -102,7 +117,7 @@ fi
 
 uci -q get network.globals >/dev/null 2>&1 || \
 	uci -q set network.globals=globals
-uci -q set network.globals.zte_wan_skeleton='1'
+uci -q set network.globals.zte_wan_skeleton='2'
 uci -q commit network
 [ "$changed" = "1" ] && uci -q commit firewall
 logger -t zte-wan-skeleton \

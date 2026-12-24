@@ -1,3 +1,8 @@
+# G7615AV5mwan: interface names match the board WAN skeleton
+# (wan/wan6 = PON, wan2/wan26 = lan1) so the shipped policies work
+# as-is once the user enables them; upstream's wanb naming matched
+# no interface on this board. Everything ships disabled: single-WAN
+# use is unaffected until mwan3 is deliberately configured.
 # For full documentation of mwan3 configuration:
 # https://openwrt.org/docs/guide-user/network/wan/multiwan/mwan3-nft#configuration
 
@@ -25,7 +30,7 @@ config interface 'wan6'
 	option family 'ipv6'
 	option reliability '2'
 
-config interface 'wanb'
+config interface 'wan2'
 	option enabled '0'
 	list track_ip '1.0.0.1'
 	list track_ip '1.1.1.1'
@@ -34,7 +39,7 @@ config interface 'wanb'
 	option family 'ipv4'
 	option reliability '1'
 
-config interface 'wanb6'
+config interface 'wan26'
 	option enabled '0'
 	list track_ip '2606:4700:4700::1001'
 	list track_ip '2606:4700:4700::1111'
@@ -53,18 +58,18 @@ config member 'wan_m2_w3'
 	option metric '2'
 	option weight '3'
 
-config member 'wanb_m1_w2'
-	option interface 'wanb'
+config member 'wan2_m1_w2'
+	option interface 'wan2'
 	option metric '1'
 	option weight '2'
 
-config member 'wanb_m1_w3'
-	option interface 'wanb'
+config member 'wan2_m1_w3'
+	option interface 'wan2'
 	option metric '1'
 	option weight '3'
 
-config member 'wanb_m2_w2'
-	option interface 'wanb'
+config member 'wan2_m2_w2'
+	option interface 'wan2'
 	option metric '2'
 	option weight '2'
 
@@ -78,18 +83,18 @@ config member 'wan6_m2_w3'
 	option metric '2'
 	option weight '3'
 
-config member 'wanb6_m1_w2'
-	option interface 'wanb6'
+config member 'wan26_m1_w2'
+	option interface 'wan26'
 	option metric '1'
 	option weight '2'
 
-config member 'wanb6_m1_w3'
-	option interface 'wanb6'
+config member 'wan26_m1_w3'
+	option interface 'wan26'
 	option metric '1'
 	option weight '3'
 
-config member 'wanb6_m2_w2'
-	option interface 'wanb6'
+config member 'wan26_m2_w2'
+	option interface 'wan26'
 	option metric '2'
 	option weight '2'
 
@@ -97,27 +102,27 @@ config policy 'wan_only'
 	list use_member 'wan_m1_w3'
 	list use_member 'wan6_m1_w3'
 
-config policy 'wanb_only'
-	list use_member 'wanb_m1_w2'
-	list use_member 'wanb6_m1_w2'
+config policy 'wan2_only'
+	list use_member 'wan2_m1_w2'
+	list use_member 'wan26_m1_w2'
 
 config policy 'balanced'
 	list use_member 'wan_m1_w3'
-	list use_member 'wanb_m1_w3'
+	list use_member 'wan2_m1_w3'
 	list use_member 'wan6_m1_w3'
-	list use_member 'wanb6_m1_w3'
+	list use_member 'wan26_m1_w3'
 
-config policy 'wan_wanb'
+config policy 'wan_wan2'
 	list use_member 'wan_m1_w3'
-	list use_member 'wanb_m2_w2'
+	list use_member 'wan2_m2_w2'
 	list use_member 'wan6_m1_w3'
-	list use_member 'wanb6_m2_w2'
+	list use_member 'wan26_m2_w2'
 
-config policy 'wanb_wan'
+config policy 'wan2_wan'
 	list use_member 'wan_m2_w3'
-	list use_member 'wanb_m1_w2'
+	list use_member 'wan2_m1_w2'
 	list use_member 'wan6_m2_w3'
-	list use_member 'wanb6_m1_w2'
+	list use_member 'wan26_m1_w2'
 
 config rule 'https'
 	option enabled '0'

@@ -371,6 +371,7 @@ if not mwan_cfg.is_file():
 else:
     section = None
     seen_sections = 0
+    mwan_ifaces = set()
     for ln in mwan_cfg.read_text().splitlines():
         s = ln.strip()
         if not s or s.startswith("#"):
@@ -380,6 +381,8 @@ else:
             section = (m.group(1), m.group(2) or "")
             if section[0] in ("interface", "rule"):
                 seen_sections += 1
+            if section[0] == "interface":
+                mwan_ifaces.add(section[1])
             continue
         m = re.match(r"(?:option|list)\s+(\S+)\s+'([^']*)'$", s)
         if not m or section is None:
@@ -393,6 +396,15 @@ else:
                 )
     if seen_sections == 0:
         err("mwan3 default config: no interface/rule sections parsed")
+    # Carrier-generic dual-WAN (2026-12-24): shipped mwan3 interface
+    # names must match the board WAN skeleton (94-zx279133-wan-skeleton:
+    # wan/wan6 PON, wan2/wan26 lan1). Upstream's wanb/wanb6 matched no
+    # interface on this board, so the shipped policies could never work
+    # as-is for the optional dual-dial setup.
+    missing = {"wan", "wan6", "wan2", "wan26"} - mwan_ifaces
+    if missing:
+        err(f"mwan3 default config: interfaces {sorted(mwan_ifaces)} "
+            f"missing skeleton names {sorted(missing)}")
 
 # Patch hunk line-count consistency (2026-12-23): a hand-edited patch
 # whose @@ counts lag the body truncates silently at apply time (737
