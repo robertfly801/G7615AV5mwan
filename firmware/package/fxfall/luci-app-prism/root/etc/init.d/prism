@@ -213,7 +213,7 @@ start_service() {
 		singbox|sing-box) core_type="singbox" ;;
 		*) core_type="mihomo" ;;
 	esac
-	config_get_bool npu_offload config npu_offload 1
+	config_get_bool npu_offload config npu_offload 0
 
 	if [ ! -c /dev/net/tun ]; then
 		modprobe tun >/dev/null 2>&1 || insmod tun >/dev/null 2>&1 || true

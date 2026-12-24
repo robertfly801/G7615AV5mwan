@@ -98,7 +98,10 @@ start_service() {
 }
 
 stop_service() {
-	service_running || exit 0
+	# return, not exit: rc.common restart/reload call stop_service in
+	# the same shell; exit here silently kills the pending start when
+	# mwan3 is stopped (dl12345/mwan3#39).
+	service_running || return 0
 
 	# Stop mwan3track instances before tearing down routing
 	# infrastructure. procd sends TERM only after stop_service returns,

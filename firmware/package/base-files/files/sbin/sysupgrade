@@ -34,7 +34,11 @@ export VERBOSE=1
 export SAVE_CONFIG=1
 export IGNORE_MINOR_COMPAT=0
 export FORCE=0
-export CONFFILES=/tmp/sysupgrade.conffiles
+# Unique per-invocation list file: a fixed path lets a concurrent
+# --list-backup / backup run truncate or delete this run's list and
+# silently produce a near-empty archive (fxfall/ZWRT#528).
+CONFFILES=$(mktemp /tmp/sysupgrade.conffiles.XXXXXX) || exit 1
+export CONFFILES
 
 # parse options
 while [ -n "$1" ]; do

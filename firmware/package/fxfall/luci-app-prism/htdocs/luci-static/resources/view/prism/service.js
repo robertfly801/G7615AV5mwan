@@ -246,8 +246,8 @@ return view.extend({
 		o.default = 'tun';
 
 		o = s.taboption('general', form.Flag, 'npu_offload', _('启用 NPU 与硬件密码加速'),
-			_('开启虚拟接口零拷贝收发直通及硬件加密队列协同。'));
-		o.default = '1';
+			_('开启虚拟接口零拷贝收发直通及硬件加密队列协同。默认关闭：G7615AV5 上开启曾导致 LAN 到网关 TCP 全超时（管理面黑洞），确认无此问题后再开启。'));
+		o.default = '0';
 
 		o = s.taboption('general', form.Value, 'ctrl_port', _('外部控制端口'));
 		o.datatype = 'port';

@@ -473,6 +473,51 @@ for _p, _needles, _banned in (
 if _ss_platform.is_file() and _ss_platform.read_text().count("zte_layout_gate || return 74") != 2:
     err("sysupgrade gate: layout gate must guard both check and do paths exactly")
 
+# Upstream-patrol fixes (2026-12-24, fxfall#351/#526/#528, mwan3#39):
+# Prism npu_offload must default off in every place the default lives
+# (config, init.d fallback, prism-ctl fallback, LuCI form default) --
+# one surviving '1' re-enables the management blackhole for configs
+# missing the option. G7615AV5 DTS must keep thermal trips + cooling
+# cells. sysupgrade conffiles list must stay mktemp-unique. mwan3
+# stop_service must not exit the rc.common shell. Counterexamples: each
+# banned pattern below is the pre-fix code.
+_up_checks = (
+    ("firmware/package/fxfall/luci-app-prism/root/etc/config/prism",
+     ("option npu_offload '0'",), ("option npu_offload '1'",)),
+    ("firmware/package/fxfall/luci-app-prism/root/etc/init.d/prism",
+     ("config_get_bool npu_offload config npu_offload 0",),
+     ("config_get_bool npu_offload config npu_offload 1",)),
+    ("firmware/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl",
+     ('config_get CFG_NPU config npu_offload "0"',),
+     ('config_get CFG_NPU config npu_offload "1"',)),
+    ("firmware/package/fxfall/luci-app-prism/htdocs/luci-static/resources/view/prism/service.js",
+     ("o.default = '0';",), ()),
+    ("firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615av5.dts",
+     ("#cooling-cells = <2>;", "temperature = <85000>;",
+      "temperature = <100000>;", 'type = "critical";',
+      "dt-bindings/thermal/thermal.h"), ()),
+    ("firmware/package/base-files/files/sbin/sysupgrade",
+     ("mktemp /tmp/sysupgrade.conffiles.XXXXXX",),
+     ("export CONFFILES=/tmp/sysupgrade.conffiles\n",)),
+    ("packages/mwan3/mwan3/files/etc/init.d/mwan3",
+     ("service_running || return 0",), ("service_running || exit 0",)),
+)
+for _rel, _needles, _banned in _up_checks:
+    _p = ROOT / _rel
+    if not _p.is_file():
+        err(f"upstream-patrol gate: {_rel} missing")
+        continue
+    _t = _p.read_text()
+    for _n in _needles:
+        if _n not in _t:
+            err(f"upstream-patrol gate: {_rel} lost marker {_n!r}")
+    for _b in _banned:
+        if _b in _t:
+            err(f"upstream-patrol gate: {_rel} regressed to banned pattern {_b!r}")
+_dts = ROOT / "firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615av5.dts"
+if _dts.is_file() and _dts.read_text().count("#cooling-cells = <2>;") != 2:
+    err("upstream-patrol gate: G7615AV5 DTS must set #cooling-cells on both CPUs exactly")
+
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():
         err(f"missing component directory: {required} (run bootstrap-import)")
