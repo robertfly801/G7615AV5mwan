@@ -29,10 +29,12 @@ jobs:
             suffix: uboothook
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install toolchain (apt; versions printed for the record)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu libc6-dev-arm64-cross
           aarch64-linux-gnu-gcc --version
           aarch64-linux-gnu-objdump --version | head -1
       - name: Host tests (synthetic; candidate not in repo)
