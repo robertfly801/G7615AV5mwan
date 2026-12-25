@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0
+# BootWeb hardening CI. Source tree lives in bootweb-hardening/;
+# run steps execute there via defaults.run.working-directory.
+name: bootweb-g7615av5
+
+"on":
+  workflow_dispatch:
+  push:
+    paths:
+      - "bootweb-hardening/**"
+      - ".github/workflows/bootweb.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: bootweb-hardening
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: native
+            suffix: native
+          - variant: uboot-hook
+            suffix: uboothook
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install toolchain (apt; versions printed for the record)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version
+          aarch64-linux-gnu-objdump --version | head -1
+      - name: Host tests (synthetic; candidate not in repo)
+        run: tests/run_tests.sh /nonexistent-candidate.bin
+      - name: Artifact gate counterexample self-test
+        run: python3 tools/check_artifact.py --self-test
+      - name: Build ${{ matrix.variant }} twice, hashes must match
+        run: |
+          make -C bootweb clean
+          make -C bootweb bootweb-g7615av5-${{ matrix.suffix }}.uImage ctl/zx_bootweb_ctl
+          sha256sum bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage bootweb/ctl/zx_bootweb_ctl | tee /tmp/hash1.txt
+          cp bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage /tmp/first.uImage
+          make -C bootweb clean
+          make -C bootweb bootweb-g7615av5-${{ matrix.suffix }}.uImage ctl/zx_bootweb_ctl
+          sha256sum bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage bootweb/ctl/zx_bootweb_ctl | tee /tmp/hash2.txt
+          cmp /tmp/first.uImage bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage
+          diff /tmp/hash1.txt /tmp/hash2.txt
+      - name: Artifact gate ${{ matrix.variant }} (incl. button non-stub + variant inventory)
+        run: python3 tools/check_artifact.py --variant ${{ matrix.variant }} --elf bootweb/bootweb-${{ matrix.suffix }}.elf bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage
+      - name: Wrong-variant gate must reject this artifact
+        run: |
+          if [ "${{ matrix.variant }}" = "native" ]; then wrong=uboot-hook; else wrong=native; fi
+          if python3 tools/check_artifact.py --variant "$wrong" --elf bootweb/bootweb-${{ matrix.suffix }}.elf bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage; then
+            echo "ERROR: wrong-variant gate accepted ${{ matrix.variant }} artifact"
+            exit 1
+          fi
+          echo "wrong-variant gate correctly rejected"
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bootweb-g7615av5-${{ matrix.suffix }}
+          path: |
+            bootweb-hardening/bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage
+            bootweb-hardening/bootweb/ctl/zx_bootweb_ctl
+          if-no-files-found: error
