@@ -16,6 +16,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: bootweb-hardening
@@ -31,6 +32,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          sparse-checkout: bootweb-hardening
       - name: Install toolchain (apt; versions printed for the record)
         run: |
           sudo apt-get update
