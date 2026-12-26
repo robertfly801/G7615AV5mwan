@@ -17,6 +17,9 @@
 # Geometry table (offset size, bytes, decimal in /proc/mtd hex):
 #   bootweb-185 : ubi 0x4700000+0xb900000, kernel+rootfs as UBI volumes,
 #                 overlaps stock kernel2/osgi/plugin_data (oem unsafe)
+#   bootweb-184 : ubi 0x4700000+0xb800000, G7615V2 form of the same
+#                 unified layout; 1 MiB shorter so the tail BBT region
+#                 at 0x0ff00000 is never inside UBI (185 would invade it)
 #   legacy-217  : ubi 0x2700000+0xd900000, kernel MTD 16MiB@0x1700000
 #                 (G7615AV5/G7715V5/F7615MV30 DTS geometry)
 #   g100-464    : ubi 0x2c00000+0x1d000000, kernel MTD@0x1c00000,
@@ -47,6 +50,7 @@ zte_layout_classify_ubi() {
 	while case "$_s" in 0?*) true ;; *) false ;; esac; do _s="${_s#0}"; done
 	case "$_o:$_s" in
 	4700000:b900000) echo "bootweb-185" ;;
+	4700000:b800000) echo "bootweb-184" ;;
 	2700000:d900000) echo "legacy-217" ;;
 	2c00000:1d000000) echo "g100-464" ;;
 	1700000:e900000) echo "shared-f7005mv3" ;;

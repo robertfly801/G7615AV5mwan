@@ -53,10 +53,12 @@
  *                with bob_ux3326.bin on I2C1 p0-8/p0-9 & reset ZX279201 GPIO 6)
  *                and VoIP POTS (tdm.ko / voip_codec.ko / dsp_dev.ko).
  *              * Front-panel LEDs: all 11 active-low GPIO LEDs probed on real
- *                hardware (power=gpio1.13, wps=gpio0.5, usb=gpio0.13,
- *                wlan=gpio1.6, phone=gpio1.10, los=gpio1.11, pon=gpio1.12,
+ *                hardware (power=gpio1.6, wps=gpio0.6, usb=gpio0.13,
+ *                wlan=gpio1.13, phone=gpio1.10, los=gpio1.11, pon=gpio1.12,
  *                lan1..4=gpio4.2..5; note some BOM batches swap the power/wlan
- *                silkscreen between gpio1.13 and gpio1.6). Because p2-0 =
+ *                silkscreen between gpio1.13 and gpio1.6; telecom batch measured
+ *                fxfall#414 power=gpio1.6/wlan=gpio1.13/wps=gpio0.6, used here;
+ *                unicom sample had power/wlan swapped and wps=gpio0.5). Because p2-0 =
  *                gpio1.13 drives a front-panel LED on all batches, &mdio1
  *                (p2-0/p2-1) MUST stay disabled on G7615V2.
  */
@@ -64,6 +66,7 @@
 
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/thermal/thermal.h>
 #include "zx279133-xgpon-onu.dtsi"
 
 / {
@@ -94,7 +97,7 @@
 		led_power: led-power {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_POWER;
-			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
 			default-state = "on";
 		};
 
@@ -115,7 +118,7 @@
 		led-wlan {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WLAN;
-			gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;
 			linux,default-trigger = "phy0tpt";
 			default-state = "off";
 		};
@@ -123,7 +126,7 @@
 		led-wps {
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_WPS;
-			gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
+			gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
 			default-state = "off";
 		};
 
@@ -480,4 +483,50 @@
 &woe {
 	memory-region = <&woe_ddr_reserved>;
 	status = "okay";
+};
+
+/*
+ * Thermal protection (fxfall/ZWRT#526, same SoC/sensor as G7615AV5):
+ * soc-thermal in zx279133-xgpon-onu.dtsi has the PVT sensor but no
+ * trips. 85C passive / 100C critical, step-wise governor over the
+ * shared cpufreq policy. Verify on device via /sys/class/thermal.
+ */
+/ {
+	cpus {
+		cpu@0 {
+			#cooling-cells = <2>;
+		};
+
+		cpu@1 {
+			#cooling-cells = <2>;
+		};
+	};
+
+	thermal-zones {
+		soc-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <2000>;
+
+			trips {
+				cpu_alert: trip-point0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				cpu_crit: trip-point1 {
+					temperature = <100000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				cpu-cooling {
+					trip = <&cpu_alert>;
+					cooling-device = <&{/cpus/cpu@0} THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
 };

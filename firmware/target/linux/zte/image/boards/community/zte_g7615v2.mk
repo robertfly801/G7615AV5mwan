@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# ZTE ZXHN G7615V2 (China Unicom FTTR Wi-Fi 6 master gateway, HW V2.0, vid=77):
+# ZTE ZXHN G7615V2 (FTTR Wi-Fi 6 master gateway, HW V2.0, vid=77;
+#  telecom/unicom carrier variants share this board profile):
 #  - ZX279133 (133s, dual Cortex-A53), 512 MiB DDR (dedicated 32 MiB Wi-Fi
 #    WOE offload @ 0x93000000),
 #    256 MiB SPI-NAND (16 MiB raw FIT kernel @ 0x01700000 + 216 MiB shared
@@ -32,8 +33,10 @@ define Device/zte_g7615v2
 	zte-wlan-caldata \
 	zte-fttrd \
 	zte-meshd \
+	zte-roompon \
 	luci-app-zte-fttr \
-	luci-app-zte-mesh
+	luci-app-zte-mesh \
+	luci-app-zte-roompon
   SUPPORTED_DEVICES := zte,g7615v2 zte,zxhn-g7615v2
 endef
 TARGET_DEVICES += zte_g7615v2

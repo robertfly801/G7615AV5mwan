@@ -1472,8 +1472,9 @@ zte_g100_do_upgrade() {
 
 # --- Single-slot transactional upgrade (audit C3/C4/H8) -----------------
 # Applies to layouts classified by lib/functions/zte_layout.sh as
-# bootweb-185 (kernel+rootfs UBI volumes, stock kernel1 must never be
-# written) and legacy-217 (kernel MTD + ubi rootfs). The layout probe
+# bootweb-185/bootweb-184 (kernel+rootfs UBI volumes, stock kernel1
+# must never be written; 184 is the G7615V2 geometry preserving the
+# tail BBT) and legacy-217 (kernel MTD + ubi rootfs). The layout probe
 # runs BEFORE any partition-name branch: previously a surviving
 # "kernel" MTD node in a BootWeb-patched FDT routed the upgrade into
 # the generic kernel+ubi path, which would erase/write stock kernel1
@@ -1626,6 +1627,15 @@ zte_ss_config_state() {
 zte_single_slot_check() {
 	# $1 image; layout already probed into ZTE_LAYOUT_ID
 	local ubidev keep=0
+	# Board<->layout pairing: a unified geometry belonging to the
+	# other model (e.g. bootweb-185 on a V2, invading its BBT) must
+	# refuse even if the image itself is for this board.
+	case "$(zte_board_name):$ZTE_LAYOUT_ID" in
+	zte,g7615av5:bootweb-185|zte,g7615av5:legacy-217|zte,g7615v2:bootweb-184) ;;
+	*)
+		v "single-slot: layout '$ZTE_LAYOUT_ID' does not belong to board '$(zte_board_name)'; refusing"
+		return 74 ;;
+	esac
 	case "$(zte_ss_config_state)" in
 	keep) keep=1 ;;
 	none) keep=0 ;;
@@ -1662,7 +1672,7 @@ zte_single_slot_check() {
 		fi
 	fi
 	# Contradiction states are broken images/layouts, not -F material.
-	if [ "$ZTE_LAYOUT_ID" = "bootweb-185" ] && [ "$ZTE_HAS_KERNEL_MTD" = 1 ] && \
+	if [ "${ZTE_LAYOUT_ID#bootweb-}" != "$ZTE_LAYOUT_ID" ] && [ "$ZTE_HAS_KERNEL_MTD" = 1 ] && \
 	   [ "$ZTE_KERNEL_MTD_OFFSET" != "1700000" ]; then
 		v "single-slot: kernel MTD at unexpected offset 0x$ZTE_KERNEL_MTD_OFFSET in unified layout"
 		return 74
@@ -1713,7 +1723,7 @@ zte_single_slot_do_upgrade() {
 	sync
 
 	# Phase 3: kernel last.
-	if [ "$ZTE_LAYOUT_ID" = "bootweb-185" ]; then
+	if [ "${ZTE_LAYOUT_ID#bootweb-}" != "$ZTE_LAYOUT_ID" ]; then
 		# CI_SKIP_KERNEL_MTD semantics: stock kernel1 MTD, if present
 		# in the FDT at all, is never erased or written.
 		CI_SKIP_KERNEL_MTD=1
@@ -1822,7 +1832,7 @@ platform_check_image() {
 			# layout into the generic path that writes stock kernel1.
 			zte_layout_gate || return 74
 			case "$ZTE_LAYOUT_ID" in
-			bootweb-185|legacy-217)
+			bootweb-185|bootweb-184|legacy-217)
 				zte_single_slot_check "$1"
 				return $?
 				;;
@@ -1927,7 +1937,7 @@ platform_do_upgrade() {
 			# stage2 reboot back into the untouched old system.
 			zte_layout_gate || return 74
 			case "$ZTE_LAYOUT_ID" in
-			bootweb-185|legacy-217)
+			bootweb-185|bootweb-184|legacy-217)
 				zte_single_slot_do_upgrade "$1"
 				return $?
 				;;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 /*
- * zte-boot — ZWRT userland control utility for ZTE-BootWeb (G7615AV5)
+ * zte-boot — ZWRT userland control utility for ZTE-BootWeb
+ * (G7615AV5 / G7615V2; board positively identified at runtime,
+ * cross-board BootWeb images refused by exact ih_name)
  *
  * Compatible with ZTE-BootWeb's ZXBW v1 state block and ARM64 Standalone
  * BootWeb uImage stored in the "middle" (or "middleware") MTD partition:
@@ -54,7 +56,63 @@
 #define UIMG_TYPE_STND  1U
 #define UIMG_MIN_SIZE   4096U
 #define UIMG_MAX_SIZE   262144U
-#define EXPECTED_NAME   "G7615AV5 BootWeb"
+/* Board profile selected by positive identification below. The
+ * residence partition is "middle" on G7615AV5 and "dbus" (telecom
+ * OEM name) / "preplugin" (unicom OEM + shipped DTS name) on
+ * G7615V2, all at the same offset/size. Unknown board fails closed:
+ * never default to AV5. */
+struct board_profile {
+	const char *id;          /* sysinfo board_name */
+	const char *ih_name;     /* exact BootWeb uImage ih_name */
+	const char *residence[3];
+};
+static const struct board_profile BOARDS[] = {
+	{ "zte,g7615av5", "G7615AV5 BootWeb", { "middle", "middleware", NULL } },
+	{ "zte,g7615v2",  "G7615V2 BootWeb",  { "dbus", "preplugin", NULL } },
+};
+static const struct board_profile *g_board;
+
+static int identify_board(void)
+{
+	/* /tmp/sysinfo/board_name is written by board.d from the DT
+	 * compatible; fall back to the DT compatible strings. */
+	char buf[256] = {0};
+	FILE *f = fopen("/tmp/sysinfo/board_name", "r");
+	if (f) {
+		if (!fgets(buf, sizeof(buf), f))
+			buf[0] = 0;
+		fclose(f);
+	}
+	for (size_t i = 0; i < sizeof(BOARDS) / sizeof(BOARDS[0]); i++) {
+		if (strstr(buf, BOARDS[i].id)) {
+			g_board = &BOARDS[i];
+			return 0;
+		}
+	}
+	f = fopen("/proc/device-tree/compatible", "rb");
+	if (f) {
+		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+		fclose(f);
+		buf[n] = 0;
+		/* compatible strings are NUL-separated; scan each. */
+		for (size_t off = 0; off < n; ) {
+			const char *str = buf + off;
+			size_t len = strlen(str);
+			if (strcmp(str, "zte,g7615av5") == 0 ||
+			    strcmp(str, "zte,zxhn-g7615av5") == 0)
+				g_board = &BOARDS[0];
+			else if (strcmp(str, "zte,g7615v2") == 0 ||
+			         strcmp(str, "zte,zxhn-g7615v2") == 0)
+				g_board = &BOARDS[1];
+			if (g_board)
+				return 0;
+			off += len + 1;
+		}
+	}
+	fprintf(stderr, "Error: board not positively identified as "
+		"G7615AV5/G7615V2; refusing (fail-closed).\n");
+	return -1;
+}
 
 /* Audit M5: bind to the exact expected geometry, not just the name.
  * Keep in sync with firmware lib/functions/zte_layout.sh. */
@@ -215,7 +273,11 @@ static int find_middle_mtd(int *idx_out, uint32_t *size_out, uint32_t *erase_out
 		unsigned long sz = 0, er = 0;
 		char name[64] = {0};
 		if (sscanf(line, "mtd%d: %lx %lx \"%63[^\"]\"", &idx, &sz, &er, name) == 4) {
-			if (strcmp(name, "middle") == 0 || strcmp(name, "middleware") == 0) {
+			int residence = 0;
+			for (int r = 0; g_board->residence[r]; r++)
+				if (strcmp(name, g_board->residence[r]) == 0)
+					residence = 1;
+			if (residence) {
 				matches++;
 				*idx_out = idx;
 				*size_out = (uint32_t)sz;
@@ -225,16 +287,16 @@ static int find_middle_mtd(int *idx_out, uint32_t *size_out, uint32_t *erase_out
 	}
 	fclose(fp);
 	if (matches == 0) {
-		fprintf(stderr, "Error: no 'middle' MTD partition in " ZTE_BOOT_PROC_MTD "\n");
+		fprintf(stderr, "Error: no BootWeb residence MTD partition for %s in " ZTE_BOOT_PROC_MTD "\n", g_board->id);
 		return -1;
 	}
 	if (matches > 1) {
-		fprintf(stderr, "Error: %d 'middle' MTD partitions; refusing to guess\n", matches);
+		fprintf(stderr, "Error: %d residence MTD partitions; refusing to guess\n", matches);
 		return -1;
 	}
 	if (*size_out != MIDDLE_SIZE || *erase_out != MIDDLE_ERASE) {
 		fprintf(stderr,
-			"Error: 'middle' geometry size=0x%x erasesize=0x%x, expected "
+			"Error: residence geometry size=0x%x erasesize=0x%x, expected "
 			"size=0x%x erasesize=0x%x; refusing\n",
 			*size_out, *erase_out, MIDDLE_SIZE, MIDDLE_ERASE);
 		return -1;
@@ -251,7 +313,7 @@ static int find_middle_mtd(int *idx_out, uint32_t *size_out, uint32_t *erase_out
 		fclose(of);
 	if (!off_ok || off != MIDDLE_OFFSET) {
 		fprintf(stderr,
-			"Error: 'middle' offset %s (expected 0x%x); refusing\n",
+			"Error: residence offset %s (expected 0x%x); refusing\n",
 			off_ok ? "mismatch" : "unreadable", MIDDLE_OFFSET);
 		return -1;
 	}
@@ -316,8 +378,8 @@ static int check_bootweb_installed(int fd, uint32_t size, uint32_t erasesize)
 	    rd_be32(hdr + 16) != UIMG_LOAD_ADDR ||
 	    rd_be32(hdr + 20) != UIMG_LOAD_ADDR ||
 	    hdr[29] != UIMG_ARCH_ARM64 || hdr[30] != UIMG_TYPE_STND ||
-	    strncmp((const char *)(hdr + 32), EXPECTED_NAME,
-		    strlen(EXPECTED_NAME)) != 0)
+	    memcmp(hdr + 32, g_board->ih_name, strlen(g_board->ih_name)) != 0 ||
+	    hdr[32 + strlen(g_board->ih_name)] != 0)
 		return BW_CORRUPT;
 
 	size_t total = (size_t)data_sz + UIMG_HDR_SIZE;
@@ -640,9 +702,10 @@ static int cmd_update_bootweb(int mtd_idx, uint32_t size, uint32_t erasesize, co
 	    crc32_ieee(buf + UIMG_HDR_SIZE, data_sz) != dcrc ||
 	    load_addr != UIMG_LOAD_ADDR || ep_addr != UIMG_LOAD_ADDR ||
 	    arch != UIMG_ARCH_ARM64 || itype != UIMG_TYPE_STND ||
-	    strncmp((const char *)(buf + 32), EXPECTED_NAME, strlen(EXPECTED_NAME)) != 0) {
+	    memcmp(buf + 32, g_board->ih_name, strlen(g_board->ih_name)) != 0 ||
+	    buf[32 + strlen(g_board->ih_name)] != 0) {
 		free(buf);
-		fprintf(stderr, "Error: '%s' is not a valid '%s' uImage\n", img_path, EXPECTED_NAME);
+		fprintf(stderr, "Error: '%s' is not a valid '%s' uImage\n", img_path, g_board->ih_name);
 		return 1;
 	}
 
@@ -724,6 +787,8 @@ int main(int argc, char **argv)
 {
 	int mtd_idx = -1;
 	uint32_t size = 0, erasesize = 0;
+	if (identify_board() != 0)
+		return 1;
 	if (find_middle_mtd(&mtd_idx, &size, &erasesize) != 0)
 		return 1;
 
