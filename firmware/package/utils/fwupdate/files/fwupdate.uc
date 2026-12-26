@@ -124,11 +124,13 @@ function curl(cfg, args) {
 	return err;
 }
 
-// The model segment of the board name, e.g. g7615av5 for zte_g7615av5.
+// The model segment of the board name, e.g. g7615av5 for the sysinfo
+// board_name zte,g7615av5 (comma form, as board.d case patterns use) or
+// zte_g7615av5 (underscore form in CONTROL/fwtool metadata).
 // Null when the board cannot be read: matching then fails closed.
 function board_model() {
 	let board = trim(fs.readfile('/tmp/sysinfo/board_name') || '');
-	let m = match(lc(board), /^[a-z0-9]+_([a-z0-9]+)$/);
+	let m = match(lc(board), /^[a-z0-9]+[, _]([a-z0-9]+)$/);
 
 	return m ? m[1] : null;
 }

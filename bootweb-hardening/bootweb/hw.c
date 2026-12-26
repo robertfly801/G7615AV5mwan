@@ -935,7 +935,8 @@ static const struct mtd_info_entry g_mtd_table[11] = {
 	{ "plugin_data",    0xcf00000U, 0x3100000U },
 };
 #else
-/* G7615V2 telecom layout; plugin_data capped below BBT tail. */
+/* G7615V2 telecom layout; plugin_data ends at 0x0ff00000, the 1 MiB
+ * BBT tail above it is not part of any partition. */
 static const struct mtd_info_entry g_mtd_table[11] = {
 	{ "u-boot",         0x0000000U, 0x0300000U },
 	{ "others",         0x0300000U, 0x0200000U },
@@ -947,7 +948,7 @@ static const struct mtd_info_entry g_mtd_table[11] = {
 	{ "kernel2",        0x4700000U, 0x3000000U },
 	{ "framework",      0x7700000U, 0x1000000U },
 	{ "framework1",     0x8700000U, 0x1000000U },
-	{ "plugin_data",    0x9700000U, 0x6700000U },
+	{ "plugin_data",    0x9700000U, 0x6800000U },
 };
 #endif
 
