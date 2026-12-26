@@ -1,6 +1,7 @@
-# Carrier-generic WAN / optional dual-WAN (G7615AV5)
+# Carrier-generic WAN / optional dual-WAN (G7615AV5 / G7615V2)
 
-This firmware targets one model (G7615AV5) but no single carrier.
+This firmware targets two models (G7615AV5, G7615V2; separate
+board profiles, cross-flash refused) but no single carrier.
 Telecom / Mobile / Unicom are all first-class; nothing below is
 required for single-WAN use.
 

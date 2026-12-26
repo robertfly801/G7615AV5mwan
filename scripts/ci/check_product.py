@@ -32,7 +32,15 @@ import sys
 import tarfile
 from pathlib import Path
 
-MAX_IMAGE = 185 * 1024 * 1024  # 185 MiB UBI layout limit (audit F5)
+# Unified-UBI size per board: AV5 bootweb-185, V2 bootweb-184
+# (1 MiB shorter, tail BBT preserved). Image must fit its board UBI.
+BOARDS = {
+    "g7615av5": {"ubi_mib": 185, "dts": "zx279133-zte-g7615av5.dts",
+                 "residence": "middle", "sysupgrade": "sysupgrade-zte_g7615av5"},
+    "g7615v2": {"ubi_mib": 184, "dts": "zx279133-zte-g7615v2.dts",
+                "residence": "preplugin", "sysupgrade": "sysupgrade-zte_g7615v2"},
+}
+MAX_IMAGE = 185 * 1024 * 1024
 MIN_IMAGE = 10_000_000
 
 
@@ -62,7 +70,7 @@ def _dts_partition_block(dts_text, label):
     return m.group(1) if m else None
 
 
-def check_bootweb_tree(tree, image):
+def check_bootweb_tree(tree, image, board="g7615av5"):
     errors = []
     tree = Path(tree)
     plat = tree / "target/linux/zte/base-files/lib/upgrade/platform.sh"
@@ -76,18 +84,19 @@ def check_bootweb_tree(tree, image):
                     f"bootweb-tree: platform.sh lacks {marker} "
                     "(unified-layout sysupgrade support not in image)")
 
+    spec = BOARDS[board]
     dts = (tree / "target/linux/zte/files/arch/arm64/boot/dts/zte/"
-           "zx279133-zte-g7615av5.dts")
+           / spec["dts"])
     if not dts.is_file():
         errors.append(f"bootweb-tree: missing {dts}")
     else:
         text = dts.read_text(errors="replace")
-        mid = _dts_partition_block(text, "middle")
+        mid = _dts_partition_block(text, spec["residence"])
         if mid is None:
-            errors.append("bootweb-tree: DTS has no middle partition")
+            errors.append(f"bootweb-tree: DTS has no {spec['residence']} partition")
         elif "read-only" in mid:
             errors.append(
-                "bootweb-tree: DTS middle is still read-only "
+                f"bootweb-tree: DTS {spec['residence']} is still read-only "
                 "(apply_bootweb_support.sh did not take effect; "
                 "zte-boot could not switch boot mode)")
         for label in RO_PARTITIONS:
@@ -97,7 +106,7 @@ def check_bootweb_tree(tree, image):
             elif "read-only" not in block:
                 errors.append(
                     f"bootweb-tree: DTS {label} lost read-only "
-                    "(only middle may be writable, audit M1)")
+                    "(only the residence partition may be writable, audit M1)")
 
     zte_boot = tree / "files/usr/sbin/zte-boot"
     if not zte_boot.is_file():
@@ -116,12 +125,19 @@ def check_bootweb_tree(tree, image):
         try:
             with tarfile.open(image) as tf:
                 names = set(tf.getnames())
-                base = "sysupgrade-zte_g7615av5"
+                base = spec["sysupgrade"]
                 for member in (f"{base}/CONTROL", f"{base}/kernel",
                                f"{base}/root"):
                     if member not in names:
                         errors.append(
                             f"bootweb-tree: sysupgrade tar missing {member}")
+                if f"{base}/CONTROL" in names:
+                    control = tf.extractfile(f"{base}/CONTROL").read().decode(errors="replace")
+                    want = "BOARD=" + base.removeprefix("sysupgrade-")
+                    if want not in control.splitlines():
+                        errors.append(
+                            f"bootweb-tree: CONTROL lacks exact {want!r} "
+                            "(cross-board image?)")
                 if f"{base}/kernel" in names:
                     head = tf.extractfile(f"{base}/kernel").read(4)
                     if head != bytes.fromhex("d00dfeed"):
@@ -140,6 +156,7 @@ def main():
     ap.add_argument("--manifest")
     ap.add_argument("--image")
     ap.add_argument("--bootweb-tree")
+    ap.add_argument("--board", choices=sorted(BOARDS), default="g7615av5")
     args = ap.parse_args()
     if not (args.config or args.manifest or args.image or args.bootweb_tree):
         ap.error("nothing to check")
@@ -171,11 +188,12 @@ def main():
             print(f"manifest-exempt: {name} ({reason})")
     if args.image:
         size = Path(args.image).stat().st_size
-        print(f"image size: {size} (limit {MAX_IMAGE})")
-        if not (MIN_IMAGE < size < MAX_IMAGE):
-            errors.append(f"image size {size} outside ({MIN_IMAGE}, {MAX_IMAGE})")
+        limit = BOARDS[args.board]["ubi_mib"] * 1024 * 1024
+        print(f"image size: {size} (limit {limit}, board {args.board})")
+        if not (MIN_IMAGE < size < limit):
+            errors.append(f"image size {size} outside ({MIN_IMAGE}, {limit})")
     if args.bootweb_tree:
-        errors.extend(check_bootweb_tree(args.bootweb_tree, args.image))
+        errors.extend(check_bootweb_tree(args.bootweb_tree, args.image, args.board))
     for e in errors:
         print(f"::error::{e}")
     if errors:

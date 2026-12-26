@@ -210,7 +210,39 @@ for wf in workflows:
     # No dispatch inputs in root workflows: an input is an unvalidated ref
     # until a whitelist check is reviewed together with this gate (F12).
     if re.search(r"workflow_dispatch:\s*\n\s+inputs:", code):
-        err(f"{wf.name}: workflow_dispatch inputs forbidden without whitelist validation in this gate (audit F12)")
+        # Sole reviewed exception (2026-12-26 multi-model): build.yml
+        # board choice input, whitelist-validated in-workflow before
+        # checkout and again at the product gate. Any other input
+        # shape fails closed.
+        ok = (
+            wf.name == "build.yml"
+            and "type: choice" in code
+            and "- g7615av5" in code and "- g7615v2" in code
+            and code.count("g7615av5|g7615v2") >= 2
+            and code.count("inputs.board") >= 2
+            and len(re.findall(r"^\s{6}\w+:\s*$", code, re.M)) >= 1
+        )
+        # Exactly one input definition (board) under workflow_dispatch.
+        # Line scan (no nested-quantifier regex over the whole file):
+        # collect 6-space input definitions under workflow_dispatch.
+        defs = []
+        in_dispatch = in_inputs = False
+        for ln in code.splitlines():
+            if re.match(r"^on:\s*$", ln):
+                in_dispatch = True
+                continue
+            if in_dispatch and re.match(r"^\S", ln):
+                break
+            if in_dispatch and re.match(r"^\s+inputs:\s*$", ln):
+                in_inputs = True
+                continue
+            if in_inputs:
+                dm = re.match(r"^ {6}(\w+):\s*$", ln)
+                if dm:
+                    defs.append(dm.group(1))
+        ok = ok and defs == ["board"]
+        if not ok:
+            err(f"{wf.name}: workflow_dispatch inputs forbidden without whitelist validation in this gate (audit F12)")
 
 # --- P2 (audit F7/F9/F12): nested toolkit workflows ---
 # GitHub only executes the root .github/workflows/, so toolkit/.github is
@@ -575,6 +607,64 @@ for _rel, _needles, _banned in _up_checks:
 _dts = ROOT / "firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615av5.dts"
 if _dts.is_file() and _dts.read_text().count("#cooling-cells = <2>;") != 2:
     err("upstream-patrol gate: G7615AV5 DTS must set #cooling-cells on both CPUs exactly")
+
+# Multi-model G7615V2 (2026-12-26): layout geometry, board profiles,
+# cross-board mutual rejection markers, V2 DTS thermal. Counterexamples:
+# literal 185 geometry for V2 (BBT invasion), AV5-only dispatch, and
+# missing board gate each fail one assertion below.
+_v2_checks = (
+    ("firmware/target/linux/zte/base-files/lib/functions/zte_layout.sh",
+     ('4700000:b800000) echo "bootweb-184"', '2700000:d800000) echo "shared-216"'), ()),
+    ("firmware/target/linux/zte/base-files/lib/upgrade/platform.sh",
+     ("bootweb-185|bootweb-184|legacy-217",
+      "zte,g7615av5:bootweb-185", "zte,g7615v2:bootweb-184"), ()),
+    ("firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615v2.dts",
+     ("#cooling-cells = <2>;", "temperature = <85000>;",
+      "temperature = <100000>;", 'type = "critical";',
+      "dt-bindings/thermal/thermal.h",
+      'label = "preplugin";', 'reg = <0x02700000 0x0d800000>;',
+      'label = "bbt_reserved";',
+      "gpios = <&gpio1 6 GPIO_ACTIVE_LOW>;",
+      "gpios = <&gpio1 13 GPIO_ACTIVE_LOW>;",
+      "gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;"), ()),
+    ("firmware/target/linux/zte/image/boards/community/zte_g7615v2.mk",
+     ("SUPPORTED_DEVICES := zte,g7615v2 zte,zxhn-g7615v2",
+      "zte-roompon", "luci-app-zte-roompon"), ("zte,g7615av5",)),
+    ("bootweb-hardening/bootweb/board_g7615v2.h",
+     ('"G7615V2 BootWeb"', '"zte_g7615v2"', "BOARD_VID\t\t77",
+      "0x0b800000U", "1472U"), ('"G7615AV5 BootWeb"', "vid=104")),
+    ("bootweb-hardening/bootweb/board_g7615av5.h",
+     ('"G7615AV5 BootWeb"', '"zte_g7615av5"', "0x0b900000U", "1480U"),
+     ('"G7615V2 BootWeb"', "vid=77")),
+    ("bootweb-hardening/bootweb/board_g7615v2.h",
+     ('BOARD_MIDDLE_NAME_ALT "preplugin"',), ()),
+    ("bootweb-hardening/bootweb/fdt_patch.h",
+     ("size == BW_UBI185_SIZE", "size == BW_DTS_SRC_UBI_SIZE"),
+     ("size < BW_UBI185_SIZE",)),
+    ("scripts/ci/check_product.py",
+     ('"g7615v2": {"ubi_mib": 184', '"--board"'), ()),
+    (".github/workflows/bootweb.yml",
+     ("board: [g7615av5, g7615v2]", "variant: [native, uboot-hook]",
+      "wrong-board"), ("include:",)),
+    ("toolkit/tools/zte_boot.c",
+     ('"zte,g7615v2",  "G7615V2 BootWeb"', "identify_board",
+      '"dbus", "preplugin"'), ()),
+)
+for _rel, _needles, _banned in _v2_checks:
+    _p = ROOT / _rel
+    if not _p.is_file():
+        err(f"multi-model gate: {_rel} missing")
+        continue
+    _t = _p.read_text()
+    for _n in _needles:
+        if _n not in _t:
+            err(f"multi-model gate: {_rel} lost marker {_n!r}")
+    for _b in _banned:
+        if _b in _t:
+            err(f"multi-model gate: {_rel} contains cross-board marker {_b!r}")
+_v2dts = ROOT / "firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615v2.dts"
+if _v2dts.is_file() and _v2dts.read_text().count("#cooling-cells = <2>;") != 2:
+    err("multi-model gate: G7615V2 DTS must set #cooling-cells on both CPUs exactly")
 
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():

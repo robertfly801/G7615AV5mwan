@@ -1,4 +1,4 @@
-name: Build G7615AV5 Full + mwan3 (candidate)
+name: Build Full + mwan3 candidate (G7615AV5/G7615V2)
 
 # Candidate build from the in-repo source collection (firmware/, toolkit/,
 # packages/mwan3/) with every external input pinned in inputs.lock.json.
@@ -8,12 +8,21 @@ name: Build G7615AV5 Full + mwan3 (candidate)
 
 on:
   workflow_dispatch:
+    inputs:
+      board:
+        description: "Board profile (whitelist; validated again in the first step)"
+        type: choice
+        options:
+          - g7615av5
+          - g7615v2
+        default: g7615av5
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-g7615av5-candidate
+  group: build-${{ inputs.board }}-candidate
   cancel-in-progress: false
 
 jobs:
@@ -24,6 +33,15 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Validate board input (whitelist, fail closed)
+        env:
+          BOARD_INPUT: ${{ inputs.board }}
+        run: |
+          case "$BOARD_INPUT" in
+            g7615av5|g7615v2) echo "board=$BOARD_INPUT" >> "$GITHUB_ENV" ;;
+            *) echo "::error::board input not in whitelist: $BOARD_INPUT"; exit 1 ;;
+          esac
+
       - name: Checkout source collection
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -262,6 +280,7 @@ jobs:
           CONFIG_TARGET_zte=y
           CONFIG_TARGET_zte_zx279133=y
           CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y
+          # board input rewrites the DEVICE line below (whitelist-validated)
           # CONFIG_TARGET_ROOTFS_INITRAMFS is not set
           CONFIG_TARGET_SQUASHFS_BLOCK_SIZE=1024
           CONFIG_DEVEL=y
@@ -367,10 +386,12 @@ jobs:
             "$VERSION_STRING" "${GITHUB_SHA:-unknown}" >> .config
           echo "$VERSION_STRING" > ../version.txt
           echo "version string: $VERSION_STRING"
+          sed -i "s/^CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615av5=y$/CONFIG_TARGET_zte_zx279133_DEVICE_zte_${board}=y/" .config
+          grep -q "^CONFIG_TARGET_zte_zx279133_DEVICE_zte_${board}=y$" .config || { echo "::error::device config for $board not selected"; exit 1; }
           make defconfig
           python3 ../scripts/ci/check_product.py --expected ../scripts/ci/expected-packages.txt --config .config
           make download -j"$(nproc)"
-          bash ../toolkit/scripts/apply_bootweb_support.sh --with-userland .
+          bash ../toolkit/scripts/apply_bootweb_support.sh --with-userland --board "$board" .
           # On failure rerun single-threaded verbose so the root cause is
           # in the log (a plain retry only repeats "failed to build").
           if ! (set +o pipefail; yes "" | make target/linux/compile -j"$(nproc)"); then
@@ -385,8 +406,8 @@ jobs:
             exit 1
           fi
           mkdir -p ../candidate_assets
-          cp -v bin/targets/zte/zx279133/*g7615av5*squashfs-sysupgrade.bin ../candidate_assets/zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin
-          cp -v bin/targets/zte/zx279133/*g7615av5*.manifest ../candidate_assets/zwrt-g7615av5-full-mwan3.manifest
+          cp -v bin/targets/zte/zx279133/*${board}*squashfs-sysupgrade.bin "../candidate_assets/zwrt-${board}-full-mwan3-squashfs-sysupgrade.bin"
+          cp -v bin/targets/zte/zx279133/*${board}*.manifest "../candidate_assets/zwrt-${board}-full-mwan3.manifest"
           cp -v .config ../candidate_assets/build.config
           cp -v feeds.conf.default ../candidate_assets/feeds.conf.final
           cp -v ../version.txt ../candidate_assets/version.txt
@@ -395,11 +416,13 @@ jobs:
       - name: Product gate (blocking)
         env:
           BUILD_SHA: ${{ github.sha }}
+          BOARD_INPUT: ${{ inputs.board }}
         run: |
           set -euo pipefail
-          python3 scripts/ci/check_product.py \
-            --manifest candidate_assets/zwrt-g7615av5-full-mwan3.manifest \
-            --image candidate_assets/zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin \
+          case "$BOARD_INPUT" in g7615av5|g7615v2) ;; *) echo "::error::board not whitelisted"; exit 1 ;; esac
+          python3 scripts/ci/check_product.py --board "$BOARD_INPUT" \
+            --manifest "candidate_assets/zwrt-${BOARD_INPUT}-full-mwan3.manifest" \
+            --image "candidate_assets/zwrt-${BOARD_INPUT}-full-mwan3-squashfs-sysupgrade.bin" \
             --bootweb-tree zwrt
           cd candidate_assets
           cp ../inputs.lock.json ../apt-versions.txt ../apt-skipped.txt \
@@ -445,8 +468,9 @@ jobs:
               "apt_versions_full_sha256": sha("apt-versions-full.txt"),
               "apt_skipped": [ln for ln in Path("apt-skipped.txt").read_text().splitlines() if ln],
               "tool_versions": [ln for ln in Path("tool-versions.txt").read_text().splitlines() if ln],
-              "manifest_sha256": sha("zwrt-g7615av5-full-mwan3.manifest"),
-              "image_sha256": sha("zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin"),
+              "board": os.environ["BOARD_INPUT"],
+              "manifest_sha256": sha(f"zwrt-{os.environ['BOARD_INPUT']}-full-mwan3.manifest"),
+              "image_sha256": sha(f"zwrt-{os.environ['BOARD_INPUT']}-full-mwan3-squashfs-sysupgrade.bin"),
           }
           if not inputs["runner_image_version"] or not inputs["version_string"]:
               raise SystemExit("::error::runner image version or version string empty; refusing incomplete build-inputs.json")
@@ -485,6 +509,6 @@ jobs:
       - name: Upload candidate artifacts (not a release)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: zwrt-g7615av5-full-mwan3-candidate-${{ github.sha }}
+          name: zwrt-${{ inputs.board }}-full-mwan3-candidate-${{ github.sha }}
           path: candidate_assets/*
           retention-days: 14
