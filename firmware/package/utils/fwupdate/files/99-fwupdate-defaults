@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Kept configs from older builds carry the former factory defaults
+# (automatic check on, third-party repository). Rewrite exactly that
+# pair to the current defaults; any owner-changed value is left alone.
+
+[ "$(uci -q get fwupdate.main.auto_check)" = "1" ] || exit 0
+[ "$(uci -q get fwupdate.main.repo)" = "cnjn/immortalwrt" ] || exit 0
+
+uci -q set fwupdate.main.auto_check='0'
+uci -q set fwupdate.main.repo='robertfly801/G7615AV5mwan'
+uci -q commit fwupdate
+
+exit 0

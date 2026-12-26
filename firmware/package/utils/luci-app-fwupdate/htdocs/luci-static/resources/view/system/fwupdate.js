@@ -68,7 +68,7 @@ function updateText(st) {
 		return _('No check has been made yet.');
 	default:
 		if (!img)
-			return _('The latest release has no image named after a revision, so it cannot be compared with this firmware.');
+			return _('The latest release has no sysupgrade image for this model, so no update is announced.');
 
 		return _('The revision of this firmware is unknown, so it cannot be compared with the latest release.');
 	}
@@ -270,11 +270,11 @@ return view.extend({
 
 		o = s.option(form.Flag, 'auto_check', _('Check automatically'),
 			_('Check once a day. When this is off, the router only checks when you press "Check now".'));
-		o.default = '1';
+		o.default = '0';
 		o.rmempty = false;
 
 		o = s.option(form.Value, 'repo', _('GitHub repository'));
-		o.placeholder = 'cnjn/immortalwrt';
+		o.placeholder = 'robertfly801/G7615AV5mwan';
 
 		o = s.option(form.Value, 'mirror', _('Download mirror'),
 			_('Put in front of the image URL, for a GitHub mirror that is reachable from here. The image is still checked against the SHA-256 that GitHub publishes.'));

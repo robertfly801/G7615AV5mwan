@@ -4,10 +4,12 @@
 // Look for a newer firmware among the GitHub releases of this build and
 // install it.
 //
-// A release is recognised by its image, whose name ends in the revision the
-// build reports in DISTRIB_REVISION, for example sr1010-owrt-r38035-d301503f3e.bin.
-// The number after the "r" counts the commits of the tree, so a larger number
-// is a newer firmware; the tag and the title of the release are free text.
+// A release image must name this board's model as a name segment and be a
+// sysupgrade image, for example zwrt-g7615av5-full-mwan3-squashfs-sysupgrade.bin;
+// an image for another model is never announced or downloaded. The revision
+// comes from a -(rN-hash).bin name suffix when present, else from a
+// vYYYY.MM.DD-hash release tag. Automatic checking is off by default: the
+// router contacts GitHub only when the owner enables it or checks manually.
 //
 //   fwupdate status              what is known, as JSON
 //   fwupdate check               ask GitHub for the latest release
@@ -36,16 +38,11 @@ function config() {
 	let c = uci.cursor();
 	let s = c.get_all('fwupdate', 'main') || {};
 
-	// Fail closed: auto-check only when explicitly enabled, repo must be
-	// owner/name, and api_url/mirror overrides must be https (S-07).
-	let repo = (s.repo && match(s.repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/))
-		? s.repo : DEFAULT_REPO;
-
 	return {
-		auto_check: s.auto_check == '1',
-		repo,
-		api_url: (s.api_url && substr(s.api_url, 0, 8) == 'https://') ? s.api_url : null,
-		mirror: (s.mirror && substr(s.mirror, 0, 8) == 'https://') ? s.mirror : null,
+		auto_check: index([ '1', 'yes', 'true', 'on', 'enabled' ], lc(s.auto_check || '')) >= 0,
+		repo: s.repo || DEFAULT_REPO,
+		api_url: s.api_url,
+		mirror: s.mirror,
 		proxy: s.proxy,
 		ignore: s.ignore
 	};
@@ -127,36 +124,70 @@ function curl(cfg, args) {
 	return err;
 }
 
+// The model segment of the board name, e.g. g7615av5 for zte_g7615av5.
+// Null when the board cannot be read: matching then fails closed.
+function board_model() {
+	let board = trim(fs.readfile('/tmp/sysinfo/board_name') || '');
+	let m = match(lc(board), /^[a-z0-9]+_([a-z0-9]+)$/);
+
+	return m ? m[1] : null;
+}
+
+function name_segments(name) {
+	return filter(split(lc(name || ''), /[^a-z0-9]+/), length);
+}
+
+// Revision from a vYYYY.MM.DD-hash release tag, as this repository tags
+// releases; the date is the comparable count.
+function parse_tag(tag) {
+	let m = match(tag || '', /^v([0-9]{4})\.([0-9]{2})\.([0-9]{2})-([0-9a-f]{7,40})([^0-9a-zA-Z]|$)/);
+
+	if (!m)
+		return null;
+
+	return { revision: tag, count: +(m[1] + m[2] + m[3]), hash: m[4] };
+}
+
+// Exactly one asset may match this board's model segment and be a
+// sysupgrade .bin; zero or several matches announce nothing.
 function release_image(rel) {
+	let model = board_model();
+
+	if (!model)
+		return null;
+
+	let found = [];
+
 	for (let a in rel.assets || []) {
-		// Exact model match (S-07): only this device's sysupgrade image,
-		// never another model's asset, initramfs, or BootWeb image.
-		let name = lc(a.name || '');
+		let segs = name_segments(a.name);
 
-		if (index(name, 'g7615av5') < 0 || index(name, 'sysupgrade') < 0 ||
-		    index(name, 'initramfs') >= 0 || index(name, 'bootweb') >= 0)
+		if (!match(lc(a.name || ''), /\.bin$/))
 			continue;
 
-		let m = match(a.name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
-
-		if (!m)
+		if (index(segs, model) < 0 || index(segs, 'sysupgrade') < 0)
 			continue;
 
-		let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
-
-		if (!sha256 || substr(a.browser_download_url || '', 0, 8) != 'https://')
-			continue;
-
-		return {
-			name: a.name,
-			url: a.browser_download_url,
-			size: a.size,
-			sha256: sha256[1],
-			parsed: parse_revision(m[1])
-		};
+		push(found, a);
 	}
 
-	return null;
+	if (length(found) != 1)
+		return null;
+
+	let a = found[0];
+	let m = match(a.name, /-(r[0-9]+(\+[0-9]+)?-[0-9a-f]+)\.bin$/);
+	let parsed = m ? parse_revision(m[1]) : parse_tag(rel.tag_name);
+	let sha256 = match(a.digest || '', /^sha256:([0-9a-f]{64})$/);
+
+	if (!parsed)
+		return null;
+
+	return {
+		name: a.name,
+		url: a.browser_download_url,
+		size: a.size,
+		sha256: sha256 ? sha256[1] : null,
+		parsed
+	};
 }
 
 function check() {
@@ -224,7 +255,10 @@ function status() {
 	if (!chk?.release)
 		update = 'unchecked';
 	else if (fw.parsed && img?.parsed) {
-		if (img.parsed.count > fw.parsed.count)
+		if (index(img.parsed.hash, fw.parsed.hash) == 0 ||
+		    index(fw.parsed.hash, img.parsed.hash) == 0)
+			update = 'current';
+		else if (img.parsed.count > fw.parsed.count)
 			update = (img.parsed.revision == cfg.ignore) ? 'ignored' : 'available';
 		else if (img.parsed.count < fw.parsed.count)
 			update = 'newer';
@@ -273,7 +307,7 @@ function download() {
 		return 'A download is already running';
 
 	if (!img?.url || !img?.sha256)
-		return 'The latest release has no image with a revision and a SHA-256 digest';
+		return 'The latest release has no sysupgrade image for this model with a SHA-256 digest';
 
 	if (cur.state == 'ready' && cur.sha256 == img.sha256)
 		return null;
