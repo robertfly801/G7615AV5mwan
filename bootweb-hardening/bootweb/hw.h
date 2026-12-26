@@ -51,7 +51,8 @@
 #define GPIO_SR_LATCH		27U
 #define GPIO_SR_RESET		28U
 
-#define GPIO_BTN_RESET		25U	/* gpio1.9 */
+#define GPIO_BTN_RESET		25U	/* gpio1.9, both boards */
+#if BOARD_LED_SHIFT_REGISTER
 #define GPIO_BTN_LED		47U	/* gpio2.15 (WPS button) */
 #define GPIO_BTN_WLAN		48U	/* gpio3.0 */
 #define GPIO_LED_WLAN		SR_GPIO_PIN(2)
@@ -60,6 +61,20 @@
 #define GPIO_LED_FAULT		SR_GPIO_PIN(9)
 #define GPIO_LED_WAN		SR_GPIO_PIN(10)
 #define GPIO_LED_POWER		SR_GPIO_PIN(11)
+#else
+/* G7615V2 direct-GPIO LEDs, active-low, telecom measured table
+ * (fxfall/ZWRT#414): power gpio1.6, wlan gpio1.13, wps gpio0.6;
+ * pon gpio1.12, los gpio1.11, lan1 gpio4.2. WPS/WLAN button GPIOs
+ * unknown: gate is Reset-only, other buttons not probed. */
+#define GPIO_BTN_LED		0xffffffffU
+#define GPIO_BTN_WLAN		0xffffffffU
+#define GPIO_LED_WLAN		29U	/* gpio1.13 */
+#define GPIO_LED_PON		28U	/* gpio1.12 */
+#define GPIO_LED_LOS		27U	/* gpio1.11 */
+#define GPIO_LED_FAULT		27U
+#define GPIO_LED_WAN		66U	/* gpio4.2 lan1 */
+#define GPIO_LED_POWER		22U	/* gpio1.6 */
+#endif
 #define GPIO_PHY_RST		16U	/* gpio1.0 */
 #define GPIO_CHIP201_RST	35U	/* gpio2.3 */
 
@@ -94,7 +109,7 @@
 #define MTD8_K2_NR_BLKS		384U	/* 0x03000000 = 48 MiB */
 
 #define UBI_PART_START_BLK	568U	/* 0x04700000 */
-#define UBI_PART_NR_BLKS	1480U	/* 0x0b900000 = 185 MiB (blocks 568..2047) */
+#define UBI_PART_NR_BLKS	BOARD_UBI_NR_BLKS
 #define UBI_PART_MAX_BLKS	UBI_PART_NR_BLKS
 #define UBI_DEFAULT_SEQ		0x5a584257U
 
@@ -109,7 +124,7 @@
 #define ZXBW_MODE_BOOTWEB	2U
 #define ZXBW_FLAG_UBI_REBUILT	0x01U
 #define ZXBW_BOARD_MASK		0xf0U
-#define ZXBW_BOARD_G7615AV5	0x50U
+#define ZXBW_BOARD_THIS		BOARD_ZXBW_NIBBLE
 
 struct zxbw_state {
 	uint32_t magic;

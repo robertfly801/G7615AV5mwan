@@ -327,6 +327,7 @@ int bsnprintf(char *buf, size_t sz, const char *fmt, ...)
 #define GPIO_OUT_SET(b)		(GPIO_BASE + ((b) * 0x40U) + 0x18U)
 #define GPIO_OUT_CLR(b)		(GPIO_BASE + ((b) * 0x40U) + 0x1cU)
 
+#if BOARD_LED_SHIFT_REGISTER
 static uint16_t g_sr_shadow = 0xffffU;
 
 static void sr_gpio_flush(void)
@@ -344,6 +345,7 @@ static void sr_gpio_flush(void)
 	}
 	gpio_set_output(GPIO_SR_LATCH, 1);
 }
+#endif
 
 static void gpio_set_dir_in(uint32_t pin)
 {
@@ -355,8 +357,11 @@ static void gpio_set_dir_in(uint32_t pin)
 void gpio_init(void)
 {
 	size_t i;
-	static const uint32_t btns[3] = {
-		GPIO_BTN_RESET, GPIO_BTN_WLAN, GPIO_BTN_LED
+	static const uint32_t btns[] = {
+		GPIO_BTN_RESET,
+#if BOARD_LED_SHIFT_REGISTER
+		GPIO_BTN_WLAN, GPIO_BTN_LED
+#endif
 	};
 
 #ifndef BOOTWEB_ETH_UBOOT_HOOK
@@ -379,7 +384,9 @@ void gpio_init(void)
 		mmio_w32(PINMUX1_BASE + (i * 4U), pinmux1_init[i]);
 	gpio_set_output(GPIO_PHY_RST, 1);
 	gpio_set_output(GPIO_CHIP201_RST, 1);
+#if BOARD_LED_SHIFT_REGISTER
 	gpio_set_output(GPIO_SR_RESET, 1);
+#endif
 #endif
 	/* Both variants: LED shift register (binary does the same)
 	 * and button pins as GPIO inputs.  Direction bits only, no
@@ -390,11 +397,19 @@ void gpio_init(void)
 	 * replicated.  SR_RESET is driven only in the native variant
 	 * (binary/hook leave it alone; LED behaviour either way is
 	 * on-device pending, DESIGN.md). */
+#if BOARD_LED_SHIFT_REGISTER
 	gpio_set_output(GPIO_SR_DATA, 0);
 	gpio_set_output(GPIO_SR_CLK, 0);
 	gpio_set_output(GPIO_SR_LATCH, 1);
 	g_sr_shadow = 0xffffU;
 	sr_gpio_flush();
+#else
+	led_set(GPIO_LED_POWER, 0);
+	led_set(GPIO_LED_PON, 0);
+	led_set(GPIO_LED_LOS, 0);
+	led_set(GPIO_LED_WAN, 0);
+	led_set(GPIO_LED_WLAN, 0);
+#endif
 	for (i = 0; i < sizeof(btns) / sizeof(btns[0]); i++)
 		gpio_set_dir_in(btns[i]);
 }
@@ -413,10 +428,12 @@ int recovery_button_pressed(void)
 	 * on the target device. */
 	if (gpio_get(GPIO_BTN_RESET) == 0)
 		return (int)GPIO_BTN_RESET;
+#if BOARD_LED_SHIFT_REGISTER
 	if (gpio_get(GPIO_BTN_WLAN) == 0)
 		return (int)GPIO_BTN_WLAN;
 	if (gpio_get(GPIO_BTN_LED) == 0)
 		return (int)GPIO_BTN_LED;
+#endif
 	return -1;
 }
 
@@ -433,8 +450,9 @@ void gpio_set_output(uint32_t pin, int high)
 
 void led_set(uint32_t pin, int on)
 {
-	/* All G7615AV5 LEDs are shift-register bits (binary mapping,
-	 * see hw.h). Non-SR pins are ignored rather than driven. */
+#if !BOARD_LED_SHIFT_REGISTER
+	gpio_set_output(pin, on ? 0 : 1); /* direct GPIO, active-low */
+#else
 	uint32_t bit;
 	if (!(pin & 0x100U))
 		return;
@@ -444,6 +462,7 @@ void led_set(uint32_t pin, int on)
 	else
 		g_sr_shadow |= (uint16_t)(1U << bit);
 	sr_gpio_flush();
+#endif
 }
 
 void soc_reset(void)
@@ -901,7 +920,8 @@ int nand_write_page(uint32_t block, uint32_t page, const uint8_t *buf)
 	return 0;
 }
 
-static const struct mtd_info_entry g_mtd_table_g7615av5[11] = {
+#if BOARD_LED_SHIFT_REGISTER
+static const struct mtd_info_entry g_mtd_table[11] = {
 	{ "u-boot",         0x0000000U, 0x0300000U },
 	{ "others",         0x0300000U, 0x0200000U },
 	{ "parameter_tags", 0x0500000U, 0x0200000U },
@@ -914,6 +934,22 @@ static const struct mtd_info_entry g_mtd_table_g7615av5[11] = {
 	{ "osgi2",          0xa300000U, 0x2c00000U },
 	{ "plugin_data",    0xcf00000U, 0x3100000U },
 };
+#else
+/* G7615V2 telecom layout; plugin_data capped below BBT tail. */
+static const struct mtd_info_entry g_mtd_table[11] = {
+	{ "u-boot",         0x0000000U, 0x0300000U },
+	{ "others",         0x0300000U, 0x0200000U },
+	{ "parameter_tags", 0x0500000U, 0x0200000U },
+	{ "wlan",           0x0700000U, 0x0200000U },
+	{ "usercfg",        0x0900000U, 0x0800000U },
+	{ "dbus",           0x1100000U, 0x0600000U },
+	{ "kernel1",        0x1700000U, 0x3000000U },
+	{ "kernel2",        0x4700000U, 0x3000000U },
+	{ "framework",      0x7700000U, 0x1000000U },
+	{ "framework1",     0x8700000U, 0x1000000U },
+	{ "plugin_data",    0x9700000U, 0x6700000U },
+};
+#endif
 
 const char *hw_get_model_name(void)
 {
@@ -924,7 +960,7 @@ const struct mtd_info_entry *get_mtd_table(uint32_t *count)
 {
 	if (count)
 		*count = 11U;
-	return g_mtd_table_g7615av5;
+	return g_mtd_table;
 }
 
 int nand_read_mtd_range(uint32_t mtd_idx, uint32_t offset, uint8_t *out, uint32_t len)

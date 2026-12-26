@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "board.h"
 
 uint32_t crc32_ieee(const void *data, size_t len);
 void sha1_sum(const void *data, size_t len, uint8_t out[20]);
@@ -35,8 +36,9 @@ void sha1_sum(const void *data, size_t len, uint8_t out[20]);
 #define BW_FDT_END		9U
 
 #define BW_UBI185_ADDR		0x04700000U
-#define BW_UBI185_SIZE		0x0b900000U
+#define BW_UBI185_SIZE		BOARD_FDT_DST_UBI_SIZE
 #define BW_DTS217_UBI_ADDR	0x02700000U
+#define BW_DTS_SRC_UBI_SIZE	BOARD_FDT_SRC_UBI_SIZE
 
 static inline uint32_t bw_fp_be32(const uint8_t *p)
 {
@@ -228,8 +230,7 @@ static inline int bw_fdt_patch_inner(uint8_t *dtb, uint32_t dtb_len)
 				if (addr == BW_UBI185_ADDR &&
 				    size == BW_UBI185_SIZE) {
 					target_reg_ok = 1;	/* already 185 */
-				} else if (addr == BW_DTS217_UBI_ADDR ||
-					   addr == BW_UBI185_ADDR) {
+				} else if (addr == BW_DTS217_UBI_ADDR && size == BW_DTS_SRC_UBI_SIZE) {
 					bw_fp_be32_w(dtb + pval, BW_UBI185_ADDR);
 					bw_fp_be32_w(dtb + pval + 4U, BW_UBI185_SIZE);
 					modified = 1;

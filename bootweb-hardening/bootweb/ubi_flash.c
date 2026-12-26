@@ -22,7 +22,7 @@
 #define UBI_PART_FRONT_BLKS	MTD8_K2_NR_BLKS
 /* Rebuild floor: distributed binary uses 1400 good blocks of 1480;
  * upstream source used 1380. Keep the stricter binary value. */
-#define UBI_PART_MIN_GOOD	1400U
+#define UBI_PART_MIN_GOOD	BOARD_UBI_MIN_GOOD
 
 /* OEM interlock state: which OEM partitions (mtd7..10) have been
  * restored in this Web session. RAM-only by design (DESIGN.md):
@@ -141,7 +141,7 @@ int zxbw_load_state_ex(struct zxbw_state *st)
 		/* Board-locked build: state written for another model is
 		 * not ours to interpret. Zero mask = legacy, accepted. */
 		if ((disk->reserved0 & ZXBW_BOARD_MASK) != 0U &&
-		    (disk->reserved0 & ZXBW_BOARD_MASK) != ZXBW_BOARD_G7615AV5)
+		    (disk->reserved0 & ZXBW_BOARD_MASK) != ZXBW_BOARD_THIS)
 			return -1;
 		bw_memcpy(st, disk, sizeof(*st));
 		if (st->mode > ZXBW_MODE_BOOTWEB)
@@ -188,7 +188,7 @@ int zxbw_save_state(const struct zxbw_state *st_in)
 	st.magic = ZXBW_STATE_MAGIC;
 	st.version = ZXBW_STATE_VERSION;
 	st.reserved0 = (uint8_t)((st.reserved0 & ~ZXBW_BOARD_MASK) |
-				 ZXBW_BOARD_G7615AV5);
+				 ZXBW_BOARD_THIS);
 	st.crc32 = crc32_ieee(&st, offsetof(struct zxbw_state, crc32));
 
 	bw_memset(pg, 0xff, sizeof(pg));
@@ -757,7 +757,7 @@ int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size)
 			return -1;
 		}
 		if (prc > 0)
-			bprintf("[BootWeb] Patched kernel FIT FDT for unified 185 MiB UBI\n");
+			bprintf("[BootWeb] Patched kernel FIT FDT for unified UBI (board geometry)\n");
 	}
 
 	dcache_clean_range(dst, (total_sz + 4095U) & ~4095U);
@@ -1680,12 +1680,12 @@ int uboot_env_ensure_order_ex(int oem_authorized)
 			orig_val_len = cur_len;
 		}
 	}
-	/* Plausibility: OEM fallback must set bootargs for vid=104 and
+	/* Plausibility: OEM fallback must set bootargs for this board vid and
 	 * must not reference the unified-UBI tail as OEM root. */
 	need_orig = (v.idx_orig < 0) || (v.ent_len[v.idx_orig] <= 13U);
 	if (!mem_contains(orig_val, orig_val_len, "setenv bootargs") ||
-	    mem_contains(orig_val, orig_val_len, "mtdblock13") ||
-	    !mem_contains(orig_val, orig_val_len, "vid=104")) {
+	    mem_contains(orig_val, orig_val_len, BOARD_OEM_ROOT_FORBIDDEN) ||
+	    !mem_contains(orig_val, orig_val_len, BOARD_VID_NEEDLE)) {
 		orig_val = kOemFallbackVal;
 		orig_val_len = (uint32_t)bw_strlen(orig_val);
 		need_orig = 1;

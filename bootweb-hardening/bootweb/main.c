@@ -89,7 +89,8 @@ int bootweb_main(int argc, char *const argv[])
 		return 0;
 	}
 
-	/* Button window: Reset/WLAN/LED-WPS, active-low. */
+	/* Button window: board recovery buttons, active-low
+	 * (AV5 Reset/WLAN/LED-WPS; V2 Reset only). */
 	{
 		uint64_t t0 = get_time_ms();
 		uint32_t low_ms = 0;

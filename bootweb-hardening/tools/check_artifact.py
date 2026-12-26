@@ -26,7 +26,6 @@ import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REQUIRED_STRINGS = [
-    b"ZXHN G7615AV5 (256MB)",
     b"bootcmd_fallback",
     b"partition@2700000",
     b"mtd read spi-nand0",
@@ -36,6 +35,20 @@ FORBIDDEN_STRINGS = [
     b"G7611V2", b"G7715", b"F7610", b"HX5-FM1Pro",
     b"ZX133 BootWeb", b"G7615 BootWeb", b"vid=81", b"vid=155",
 ]
+BOARDS = {
+    "g7615av5": {
+        "required": [b"ZXHN G7615AV5 (256MB)", b"BOOTWEB_BOARD=g7615av5",
+                     b"vid=104"],
+        "forbidden": [b"BOOTWEB_BOARD=g7615v2", b"vid=77",
+                      b"ZXHN G7615V2"],
+    },
+    "g7615v2": {
+        "required": [b"ZXHN G7615V2 (256MB)", b"BOOTWEB_BOARD=g7615v2",
+                     b"vid=77"],
+        "forbidden": [b"BOOTWEB_BOARD=g7615av5", b"vid=104",
+                      b"ZXHN G7615AV5"],
+    },
+}
 # mov w0, wzr ; ret  (the distributed binary's button_read stub)
 STUB_BYTES = bytes.fromhex("e0031f2ac0035fd6")
 
@@ -81,26 +94,27 @@ HW_CONST_RE = re.compile(
     r"|\badrp\s+\w+,\s*0x(?:19|14f0|10e2|1610|180[89]|1a)[0-9a-f]{6}\b")
 
 
-def _board_h() -> str:
-    with open(os.path.join(ROOT, "bootweb", "board.h"), encoding="utf-8") as f:
+def _board_h(board: str = "g7615av5") -> str:
+    with open(os.path.join(ROOT, "bootweb", f"board_{board}.h"),
+              encoding="utf-8") as f:
         return f.read()
 
 
-def board_ih_name() -> bytes:
-    m = re.search(r'#define\s+BOOTWEB_IH_NAME\s+"([^"]+)"', _board_h())
+def board_ih_name(board: str = "g7615av5") -> bytes:
+    m = re.search(r'#define\s+BOOTWEB_IH_NAME\s+"([^"]+)"', _board_h(board))
     if not m:
         raise SystemExit("BOOTWEB_IH_NAME not found in board.h")
     return m.group(1).encode()
 
 
-def board_load_addr() -> int:
-    m = re.search(r"#define\s+BOOTWEB_LOAD_ADDR\s+(0x[0-9a-fA-F]+)U?", _board_h())
+def board_load_addr(board: str = "g7615av5") -> int:
+    m = re.search(r"#define\s+BOOTWEB_LOAD_ADDR\s+(0x[0-9a-fA-F]+)U?", _board_h(board))
     if not m:
         raise SystemExit("BOOTWEB_LOAD_ADDR not found in board.h")
     return int(m.group(1), 16)
 
 
-def check_uimage(path: str, variant: str) -> list:
+def check_uimage(path: str, variant: str, board: str = "g7615av5") -> list:
     errors = []
     data = open(path, "rb").read()
     if len(data) > 0x40000:
@@ -120,12 +134,12 @@ def check_uimage(path: str, variant: str) -> list:
         errors.append(f"timestamp {ts} != 0 (not reproducible)")
     if 64 + ih_size != len(data):
         errors.append("ih_size does not match file size")
-    want_addr = board_load_addr()
+    want_addr = board_load_addr(board)
     if load != want_addr or entry != want_addr:
         errors.append(f"load/entry {load:#x}/{entry:#x} != board.h {want_addr:#x}")
     if data[28:32] != bytes([17, 22, 1, 0]):
         errors.append("arch/type not ARM64 standalone")
-    want_name = board_ih_name().ljust(32, b"\x00")
+    want_name = board_ih_name(board).ljust(32, b"\x00")
     if data[32:64] != want_name:
         errors.append(f"ih_name {data[32:64]!r} != {want_name!r}")
     if zlib.crc32(data[64:]) & 0xFFFFFFFF != dcrc:
@@ -136,6 +150,13 @@ def check_uimage(path: str, variant: str) -> list:
     for s in FORBIDDEN_STRINGS:
         if s in data:
             errors.append(f"forbidden other-model string present: {s!r}")
+    bspec = BOARDS[board]
+    for s in bspec["required"]:
+        if s not in data:
+            errors.append(f"board {board}: required string missing: {s!r}")
+    for s in bspec["forbidden"]:
+        if s in data:
+            errors.append(f"board {board}: wrong-board string present: {s!r}")
     spec = VARIANTS[variant]
     for s in spec["required"]:
         if s not in data:
@@ -203,9 +224,9 @@ def check_elf_variant(elf: str, variant: str) -> list:
     return errors
 
 
-def make_uimage(payload: bytes, name: bytes) -> bytes:
+def make_uimage(payload: bytes, name: bytes, board: str = "g7615av5") -> bytes:
     dcrc = zlib.crc32(payload) & 0xFFFFFFFF
-    addr = board_load_addr()
+    addr = board_load_addr(board)
     hdr0 = struct.pack(">IIIIIIIBBBB32s", 0x27051956, 0, 0, len(payload),
                        addr, addr, dcrc, 17, 22, 1, 0,
                        name.ljust(32, b"\x00"))
@@ -218,8 +239,12 @@ def make_uimage(payload: bytes, name: bytes) -> bytes:
 
 def self_test() -> int:
     base = b"\x00" * 4096 + b" ".join(REQUIRED_STRINGS) + b"\x00" * 1024
-    native_payload = base + b" ".join(VARIANTS["native"]["required"])
-    hook_payload = base + b" ".join(VARIANTS["uboot-hook"]["required"])
+    native_payload = (base + b" ".join(BOARDS["g7615av5"]["required"])
+                      + b" ".join(VARIANTS["native"]["required"]))
+    hook_payload = (base + b" ".join(BOARDS["g7615av5"]["required"])
+                    + b" ".join(VARIANTS["uboot-hook"]["required"]))
+    v2_payload = (base + b" ".join(BOARDS["g7615v2"]["required"])
+                  + b" ".join(VARIANTS["uboot-hook"]["required"]))
     cases = [
         ("good native", make_uimage(native_payload, board_ih_name()),
          "native", True),
@@ -241,13 +266,24 @@ def self_test() -> int:
          "native", False),
         ("oversize", make_uimage(b"\x00" * 0x40000, board_ih_name()),
          "native", False),
+        ("good v2 uboot-hook",
+         make_uimage(v2_payload, board_ih_name("g7615v2"), "g7615v2"),
+         "uboot-hook", True, "g7615v2"),
+        ("av5 artifact as v2",
+         make_uimage(hook_payload, board_ih_name()), "uboot-hook",
+         False, "g7615v2"),
+        ("v2 artifact as av5",
+         make_uimage(v2_payload, board_ih_name("g7615v2"), "g7615v2"),
+         "uboot-hook", False, "g7615av5"),
     ]
     failures = 0
     with tempfile.TemporaryDirectory() as td:
-        for name, blob, variant, want_ok in cases:
+        for case in cases:
+            name, blob, variant, want_ok = case[:4]
+            board = case[4] if len(case) > 4 else "g7615av5"
             path = os.path.join(td, "img.uImage")
             open(path, "wb").write(blob)
-            errors = check_uimage(path, variant)
+            errors = check_uimage(path, variant, board)
             ok = not errors
             status = "OK" if ok == want_ok else "FAIL"
             if ok != want_ok:
@@ -279,20 +315,24 @@ def main() -> int:
         return self_test()
     elf = None
     variant = None
+    board = None
     while args and args[0].startswith("--"):
         if args[0] == "--elf" and len(args) >= 2:
             elf, args = args[1], args[2:]
         elif args[0] == "--variant" and len(args) >= 2:
             variant, args = args[1], args[2:]
+        elif args[0] == "--board" and len(args) >= 2:
+            board, args = args[1], args[2:]
         else:
             print(__doc__)
             return 2
-    if variant not in VARIANTS or len(args) != 1:
-        print("usage: check_artifact.py --variant native|uboot-hook "
-              "[--elf bootweb-<variant>.elf] <uImage>")
+    if variant not in VARIANTS or board not in BOARDS or len(args) != 1:
+        print("usage: check_artifact.py --board g7615av5|g7615v2 "
+              "--variant native|uboot-hook "
+              "[--elf bootweb-<board>-<variant>.elf] <uImage>")
         return 2
     try:
-        errors = check_uimage(args[0], variant)
+        errors = check_uimage(args[0], variant, board)
     except OSError as e:
         print(f"ARTIFACT GATE FAIL: cannot read {args[0]}: {e}")
         return 1
@@ -303,7 +343,7 @@ def main() -> int:
         for e in errors:
             print(f"ARTIFACT GATE FAIL: {e}")
         return 1
-    print(f"ARTIFACT GATE OK: {args[0]} variant={variant} "
+    print(f"ARTIFACT GATE OK: {args[0]} board={board} variant={variant} "
           f"({os.path.getsize(args[0])} bytes)")
     return 0
 

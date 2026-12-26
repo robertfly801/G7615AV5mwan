@@ -21,9 +21,9 @@ IH_COMP_NONE = 0
 MAX_UIMAGE_SIZE = 0x40000
 
 
-def board_ih_name() -> bytes:
+def board_ih_name(board="g7615av5") -> bytes:
     here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "board.h"), "r", encoding="utf-8") as f:
+    with open(os.path.join(here, f"board_{board}.h"), "r", encoding="utf-8") as f:
         text = f.read()
     m = re.search(r'#define\s+BOOTWEB_IH_NAME\s+"([^"]+)"', text)
     if not m:
@@ -34,9 +34,9 @@ def board_ih_name() -> bytes:
     return name
 
 
-def board_load_addr() -> int:
+def board_load_addr(board="g7615av5") -> int:
     here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "board.h"), "r", encoding="utf-8") as f:
+    with open(os.path.join(here, f"board_{board}.h"), "r", encoding="utf-8") as f:
         text = f.read()
     m = re.search(r"#define\s+BOOTWEB_LOAD_ADDR\s+(0x[0-9a-fA-F]+)U?", text)
     if not m:
@@ -45,22 +45,26 @@ def board_load_addr() -> int:
 
 
 def main() -> int:
-    if len(sys.argv) not in (3, 4):
-        print(f"Usage: {sys.argv[0]} <in.bin> <out.uImage> [load_addr_hex]")
+    board = "g7615av5"
+    argv = sys.argv[1:]
+    if argv[:1] == ["--board"]:
+        board, argv = argv[1], argv[2:]
+    if board not in ("g7615av5", "g7615v2") or len(argv) not in (2, 3):
+        print(f"Usage: {sys.argv[0]} [--board g7615av5|g7615v2] <in.bin> <out.uImage> [load_addr_hex]")
         print("ih_name/load addr come from board.h and cannot be overridden.")
         return 1
-    in_path, out_path = sys.argv[1], sys.argv[2]
-    addr = board_load_addr()
-    if len(sys.argv) == 4 and int(sys.argv[3], 16) != addr:
+    in_path, out_path = argv[0], argv[1]
+    addr = board_load_addr(board)
+    if len(argv) == 3 and int(argv[2], 16) != addr:
         print(f"ERROR: load/entry must be board.h BOOTWEB_LOAD_ADDR "
-              f"{addr:#x}, got {sys.argv[3]}")
+              f"{addr:#x}, got {argv[2]}")
         return 1
     data = open(in_path, "rb").read()
     if len(data) + 64 > MAX_UIMAGE_SIZE:
         print(f"ERROR: image {len(data) + 64} B exceeds 256 KiB BootWeb slot")
         return 1
     dcrc = zlib.crc32(data) & 0xFFFFFFFF
-    name = board_ih_name().ljust(32, b"\x00")
+    name = board_ih_name(board).ljust(32, b"\x00")
     hdr_wo_hcrc = struct.pack(
         ">IIIIIIIBBBB32s",
         IH_MAGIC, 0, 0, len(data), addr, addr, dcrc,
@@ -79,7 +83,7 @@ def main() -> int:
         f.write(data)
     print(f"Created {out_path}: payload={len(data)} B, "
           f"total={len(data) + 64} B, dcrc=0x{dcrc:08x}, "
-          f"ih_name={board_ih_name().decode()!r}")
+          f"ih_name={board_ih_name(board).decode()!r}")
     return 0
 
 

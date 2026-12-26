@@ -355,7 +355,7 @@ static int g_upload_owner = -1;
 
 /* 128 KiB cache for streaming MTD backups (mtd0..mtd10).
  * Only one backup stream may be active; enforced at execute. */
-#define MAX_MTD_PARTS		11U	/* G7615AV5 table size */
+#define MAX_MTD_PARTS		11U	/* both board tables: 11 entries */
 static uint8_t g_bkp_blk_buf[NAND_BLOCK_SIZE];
 static int g_bkp_cached_mtd = -1;
 static uint32_t g_bkp_cached_lidx = 0xffffffffU;
@@ -658,7 +658,7 @@ static void resp_json_msg(struct tcp_conn *c, int code, int ok, const char *msg)
 static void resp_pending(struct tcp_conn *c)
 {
 	bsnprintf(c->json, sizeof(c->json),
-		  "{\"ok\":true,\"pending\":true,\"msg\":\"已登记待确认操作：请在 30 秒内按住设备任意恢复按键（Reset/WLAN/LED）1 秒完成物理确认，然后页面将自动执行\"}");
+		  "{\"ok\":true,\"pending\":true,\"msg\":\"已登记待确认操作：请在 30 秒内按住设备恢复按键（Reset）1 秒完成物理确认，然后页面将自动执行\"}");
 	start_http_resp(c, 202, "application/json", NULL,
 			(const uint8_t *)c->json, (uint32_t)bw_strlen(c->json), -1);
 }
@@ -802,6 +802,7 @@ static void dispatch_http_request(struct tcp_conn *c)
 				"{\"model\":\"%s\","
 				"\"version\":\"%s\","
 				"\"eth\":\"%s\","
+				"\"board\":\"%s\","
 				"\"link\":%d,"
 				"\"ubi_ready\":%s,"
 				"\"fw_ok\":%s,"
@@ -813,7 +814,7 @@ static void dispatch_http_request(struct tcp_conn *c)
 				"\"parts\":[",
 				hw_get_model_name(),
 				BOOTWEB_VERSION,
-				BOOTWEB_ETH_VARIANT,
+				BOOTWEB_ETH_VARIANT, BOARD_ID,
 				bw_eth_link_up(),
 				ubi_ready ? "true" : "false",
 				fw_ok ? "true" : "false",
@@ -1437,8 +1438,8 @@ void bootweb_server_run(const uint8_t mac[6], const char *sn)
 	g_bkp_cached_lidx = 0xffffffffU;
 	bw_memset(g_bkp_map_ready, 0, sizeof(g_bkp_map_ready));
 
-	bprintf("[BootWeb] Starting HTTP Recovery Server (http://192.168.1.1/) %s\n",
-		BOOTWEB_ETH_VARIANT_MARKER);
+	bprintf("[BootWeb] Starting HTTP Recovery Server (http://192.168.1.1/) %s %s\n",
+		BOOTWEB_ETH_VARIANT_MARKER, BOARD_MARKER);
 
 	ubi_get_status(NULL, NULL, NULL, NULL, NULL);
 	if (bw_eth_init(g_mac) != 0) {

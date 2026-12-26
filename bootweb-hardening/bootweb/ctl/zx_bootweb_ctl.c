@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * zx_bootweb_ctl — G7615AV5-only BootWeb control tool.
+ * zx_bootweb_ctl — BootWeb control tool (compile-time board:
+ * G7615AV5 or G7615V2, see board.h; cross-board refused).
  *
  * Runs under OEM Linux or OpenWrt/ZWRT. Board is compile-time locked:
- * positive identification (model string or vid=104) AND the AV5 MTD
+ * positive identification (model string / vid per board.h) AND the MTD
  * layout signature are both required; anything else refuses.
  * Partitions are found by name+size, never by index, because OEM
  * and ZWRT number them differently.
@@ -12,7 +13,7 @@
  *   status                 show mode / interlock / install state
  *   owrt|bootweb|oem       set next-boot mode (oem: interlock-checked,
  *                          one-boot env selector, see board.h)
- *   install <uImage>       write BootWeb to middle start, set env
+ *   install <uImage>       write BootWeb to residence start, set env
  *                          contract, mode=bootweb
  *   update-bootweb <uImage> same write, mode=bootweb
  *   tcp-send <port> <file> [peer_ip]
@@ -49,7 +50,7 @@
 #define MODE_BOOTWEB	2U
 #define FLAG_UBI_REBUILT 0x01U
 #define BOARD_MASK	0xf0U
-#define BOARD_FLAG_AV5	0x50U
+#define BOARD_FLAG_THIS	BOARD_ZXBW_NIBBLE
 #define MAX_ENTRIES	128
 
 struct zxbw_state {
@@ -158,9 +159,10 @@ struct board_ctx {
 static int board_identify(struct board_ctx *ctx, struct mtd_part *parts, int max)
 {
 	int n = parse_mtd(parts, max);
-	int identity = file_contains("/proc/device-tree/model", "G7615AV5") ||
-		       file_contains("/proc/cmdline", "vid=104");
-	int foreign = file_contains("/proc/device-tree/model", "G7611V2") ||
+	int identity = file_contains("/proc/device-tree/model", BOARD_MODEL_TOKEN) ||
+		       file_contains("/proc/cmdline", BOARD_VID_NEEDLE);
+	int foreign = file_contains("/proc/device-tree/model", BOARD_FOREIGN_TOKEN) ||
+		      file_contains("/proc/device-tree/model", "G7611V2") ||
 		      file_contains("/proc/device-tree/model", "G7715") ||
 		      file_contains("/proc/device-tree/model", "F7610") ||
 		      file_contains("/proc/cmdline", "vid=81") ||
@@ -168,16 +170,18 @@ static int board_identify(struct board_ctx *ctx, struct mtd_part *parts, int max
 
 	if (n <= 0 || !identity || foreign) {
 		fprintf(stderr,
-			"Error: not positively identified as G7615AV5 (vid=104); refusing.\n");
+			"Error: not positively identified as %s (%s); refusing.\n", BOARD_MODEL_TOKEN, BOARD_VID_NEEDLE);
 		return -1;
 	}
 	ctx->uboot = find_part(parts, n, "u-boot", 0x300000U);
-	ctx->middle = find_part(parts, n, "middle", 0x600000U);
+	ctx->middle = find_part(parts, n, BOARD_MIDDLE_NAME, 0x600000U);
+	if (!ctx->middle)
+		ctx->middle = find_part(parts, n, BOARD_MIDDLE_NAME_ALT, 0x600000U);
 	ctx->kernel1 = find_part(parts, n, "kernel1", 0x3000000U);
 	if (!ctx->uboot || !ctx->middle || !ctx->kernel1 ||
 	    !find_part(parts, n, "kernel2", 0x3000000U)) {
 		fprintf(stderr,
-			"Error: MTD layout does not match G7615AV5 signature; refusing.\n");
+			"Error: MTD layout does not match %s signature; refusing.\n", BOARD_MODEL_TOKEN);
 		return -1;
 	}
 	return 0;
@@ -282,7 +286,7 @@ static int zxbw_load(const struct board_ctx *ctx, struct zxbw_state *st)
 		} else if (disk->magic == ZXBW_MAGIC && disk->version == ZXBW_VERSION &&
 		    crc32_ieee(disk, offsetof(struct zxbw_state, crc32)) == disk->crc32 &&
 		    ((disk->reserved0 & BOARD_MASK) == 0 ||
-		     (disk->reserved0 & BOARD_MASK) == BOARD_FLAG_AV5)) {
+		     (disk->reserved0 & BOARD_MASK) == BOARD_FLAG_THIS)) {
 			memcpy(st, disk, sizeof(*st));
 			if (st->mode > MODE_BOOTWEB)
 				st->mode = MODE_OWRT;
@@ -318,7 +322,7 @@ static int zxbw_save(const struct board_ctx *ctx, const struct zxbw_state *st_in
 		return -1;
 	st.magic = ZXBW_MAGIC;
 	st.version = ZXBW_VERSION;
-	st.reserved0 = (uint8_t)((st.reserved0 & ~BOARD_MASK) | BOARD_FLAG_AV5);
+	st.reserved0 = (uint8_t)((st.reserved0 & ~BOARD_MASK) | BOARD_FLAG_THIS);
 	st.crc32 = crc32_ieee(&st, offsetof(struct zxbw_state, crc32));
 	memset(pg, 0xff, sizeof(pg));
 	memcpy(pg, &st, sizeof(st));
@@ -446,8 +450,8 @@ static int env_ensure(const struct board_ctx *ctx, int oem_authorized)
 			}
 		}
 		if (!strstr(orig_val, "setenv bootargs") ||
-		    strstr(orig_val, "mtdblock13") ||
-		    !strstr(orig_val, "vid=104"))
+		    strstr(orig_val, BOARD_OEM_ROOT_FORBIDDEN) ||
+		    !strstr(orig_val, BOARD_VID_NEEDLE))
 			orig_val = BOOTWEB_OEM_FALLBACK;
 
 		memset(newenv, 0xff, ENV_SIZE);
@@ -817,7 +821,7 @@ int main(int argc, char **argv)
 				installed = 1;
 			close(fd);
 		}
-		printf("board: G7615AV5 (vid=104)\n");
+		printf("board: %s (%s)\n", BOARD_MODEL_TOKEN, BOARD_VID_NEEDLE);
 		if (installed)
 			printf("bootweb: installed (mtd%d)\n", ctx.middle->idx);
 		else

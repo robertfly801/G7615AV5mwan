@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0
 # BootWeb hardening CI. Source tree lives in bootweb-hardening/;
 # run steps execute there via defaults.run.working-directory.
-name: bootweb-g7615av5
+# Matrix: board (g7615av5|g7615v2) x eth (native|uboot-hook) = 4 cells.
+# Wrong-board and wrong-variant gates must both reject each artifact.
+name: bootweb
 
 "on":
   workflow_dispatch:
@@ -23,12 +25,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: native
-            suffix: native
-          - variant: uboot-hook
-            suffix: uboothook
+        board: [g7615av5, g7615v2]
+        variant: [native, uboot-hook]
     steps:
+      - id: vars
+        run: |
+          if [ "${{ matrix.variant }}" = "native" ]; then echo "suffix=native" >> "$GITHUB_OUTPUT";
+          elif [ "${{ matrix.variant }}" = "uboot-hook" ]; then echo "suffix=uboothook" >> "$GITHUB_OUTPUT";
+          else echo "::error::unknown variant"; exit 1; fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -43,32 +47,37 @@ jobs:
         run: tests/run_tests.sh /nonexistent-candidate.bin
       - name: Artifact gate counterexample self-test
         run: python3 tools/check_artifact.py --self-test
-      - name: Build ${{ matrix.variant }} twice, hashes must match
+      - name: Build ${{ matrix.board }} ${{ matrix.variant }} twice, hashes must match
         run: |
           make -C bootweb clean
-          make -C bootweb bootweb-g7615av5-${{ matrix.suffix }}.uImage ctl/zx_bootweb_ctl
-          sha256sum bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage bootweb/ctl/zx_bootweb_ctl | tee /tmp/hash1.txt
-          cp bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage /tmp/first.uImage
+          make -C bootweb bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage ctl/zx_bootweb_ctl-${{ matrix.board }}
+          sha256sum bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage bootweb/ctl/zx_bootweb_ctl-${{ matrix.board }} | tee /tmp/hash1.txt
+          cp bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage /tmp/first.uImage
           make -C bootweb clean
-          make -C bootweb bootweb-g7615av5-${{ matrix.suffix }}.uImage ctl/zx_bootweb_ctl
-          sha256sum bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage bootweb/ctl/zx_bootweb_ctl | tee /tmp/hash2.txt
-          cmp /tmp/first.uImage bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage
+          make -C bootweb bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage ctl/zx_bootweb_ctl-${{ matrix.board }}
+          sha256sum bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage bootweb/ctl/zx_bootweb_ctl-${{ matrix.board }} | tee /tmp/hash2.txt
+          cmp /tmp/first.uImage bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage
           diff /tmp/hash1.txt /tmp/hash2.txt
-      - name: Artifact gate ${{ matrix.variant }} (incl. button non-stub + variant inventory)
-        run: python3 tools/check_artifact.py --variant ${{ matrix.variant }} --elf bootweb/bootweb-${{ matrix.suffix }}.elf bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage
-      - name: Wrong-variant gate must reject this artifact
+      - name: Artifact gate ${{ matrix.board }} ${{ matrix.variant }} (incl. button non-stub + variant inventory)
+        run: python3 tools/check_artifact.py --board ${{ matrix.board }} --variant ${{ matrix.variant }} --elf bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.elf bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage
+      - name: Wrong-variant and wrong-board gates must reject this artifact
         run: |
           if [ "${{ matrix.variant }}" = "native" ]; then wrong=uboot-hook; else wrong=native; fi
-          if python3 tools/check_artifact.py --variant "$wrong" --elf bootweb/bootweb-${{ matrix.suffix }}.elf bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage; then
+          if python3 tools/check_artifact.py --board ${{ matrix.board }} --variant "$wrong" --elf bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.elf bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage; then
             echo "ERROR: wrong-variant gate accepted ${{ matrix.variant }} artifact"
             exit 1
           fi
-          echo "wrong-variant gate correctly rejected"
+          if [ "${{ matrix.board }}" = "g7615av5" ]; then wrongboard=g7615v2; else wrongboard=g7615av5; fi
+          if python3 tools/check_artifact.py --board "$wrongboard" --variant ${{ matrix.variant }} bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage; then
+            echo "ERROR: wrong-board gate accepted ${{ matrix.board }} artifact as $wrongboard"
+            exit 1
+          fi
+          echo "wrong-variant and wrong-board gates correctly rejected"
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: bootweb-g7615av5-${{ matrix.suffix }}
+          name: bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}
           path: |
-            bootweb-hardening/bootweb/bootweb-g7615av5-${{ matrix.suffix }}.uImage
-            bootweb-hardening/bootweb/ctl/zx_bootweb_ctl
+            bootweb-hardening/bootweb/bootweb-${{ matrix.board }}-${{ steps.vars.outputs.suffix }}.uImage
+            bootweb-hardening/bootweb/ctl/zx_bootweb_ctl-${{ matrix.board }}
           if-no-files-found: error

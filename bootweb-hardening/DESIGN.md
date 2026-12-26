@@ -1,4 +1,4 @@
-# BootWeb 硬化集成设计（G7615AV5 单机型）
+# BootWeb 硬化集成设计（G7615AV5 / G7615V2 双机型档）
 
 状态：第一阶段离线实施，未刷机、未实机验证。骨架 czghzh/BootWeb@7e8e2c6afd4b，
 移植现二进制（G7615AV5 机型分叉）的完善逻辑，修复审计 Critical/Required。
@@ -6,7 +6,11 @@
 
 ## 布局契约（单一来源：bootweb/board.h + hw.h 分区常量）
 
-- 机型：仅 G7615AV5（ZX279133，vid=104，256MiB SPI-NAND）。编译期锁板，
+- 机型：G7615AV5（ZX279133，vid=104）与 G7615V2（ZX279133，vid=77），
+  均 256MiB SPI-NAND。编译期锁板（board_g7615av5.h/board_g7615v2.h），
+  跨机型 ih_name/CONTROL/ZXBW nibble 互拒。V2 差异：统一 UBI 184MiB
+  （blocks 568..2039，尾 BBT 保留）、residence 分区名 dbus、LED 直连
+  GPIO 电信实测表、Reset 单键、OEM root mtdblock13（实机待确认）。
   无运行时板型识别；其他 SoC/机型代码路径不进入本树。
 - middle @0x01100000/6MiB：前 512KiB BootWeb uImage 槽（bootcmd 固定读
   0x1100000 长度 0x40000），ZXBW 状态在后半最后一个好块。

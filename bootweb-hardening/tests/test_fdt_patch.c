@@ -223,7 +223,7 @@ int main(int argc, char **argv)
 	int rc;
 
 	/* Synthetic: DTS217 transform. */
-	ilen = make_inner(inner, "partition@2700000", 0x02700000U, 0x0d900000U, 1);
+	ilen = make_inner(inner, "partition@2700000", 0x02700000U, BOARD_FDT_SRC_UBI_SIZE, 1);
 	flen = make_fit(fit, inner, ilen, "sha1");
 	rc = bw_fdt_patch_fit(fit, flen);
 	CHECK(rc == 1, "synthetic DTS217 patched");
@@ -231,7 +231,7 @@ int main(int argc, char **argv)
 	{
 		uint8_t reg[8];
 		be32_w(reg, 0x04700000U);
-		be32_w(reg + 4, 0x0b900000U);
+		be32_w(reg + 4, BOARD_FDT_DST_UBI_SIZE);
 		CHECK(contains(fit, flen, (const char *)reg) || memmem(fit, flen, reg, 8) != NULL,
 		      "reg rewritten 185");
 	}
@@ -239,13 +239,21 @@ int main(int argc, char **argv)
 	      "synthetic crc32+sha1 hash nodes verify after patch");
 	CHECK(bw_fdt_patch_fit(fit, flen) == 0, "second pass no-op");
 
-	/* Legacy @47 with wrong size -> patched. */
-	ilen = make_inner(inner, "partition@4700000", 0x04700000U, 0x03000000U, 1);
+	/* Wrong-board source size refused (cross-board FIT). */
+	ilen = make_inner(inner, "partition@2700000", 0x02700000U,
+			  BOARD_FDT_SRC_UBI_SIZE ^ 0x00100000U, 1);
 	flen = make_fit(fit, inner, ilen, "sha1");
-	CHECK(bw_fdt_patch_fit(fit, flen) == 1, "legacy @47 patched");
+	CHECK(bw_fdt_patch_fit(fit, flen) == -1, "wrong-board src size refused");
+
+	/* Unified @47 with non-dst size refused: the other model's
+	 * unified geometry must not be expanded into this board's. */
+	ilen = make_inner(inner, "partition@4700000", 0x04700000U,
+			  BOARD_FDT_DST_UBI_SIZE ^ 0x00100000U, 1);
+	flen = make_fit(fit, inner, ilen, "sha1");
+	CHECK(bw_fdt_patch_fit(fit, flen) == -1, "wrong-board unified size refused");
 
 	/* Already 185, no delete node -> no-op success. */
-	ilen = make_inner(inner, "partition@4700000", 0x04700000U, 0x0b900000U, 0);
+	ilen = make_inner(inner, "partition@4700000", 0x04700000U, BOARD_FDT_DST_UBI_SIZE, 0);
 	flen = make_fit(fit, inner, ilen, "sha1");
 	CHECK(bw_fdt_patch_fit(fit, flen) == 0, "already 185 no-op");
 
@@ -256,12 +264,12 @@ int main(int argc, char **argv)
 	ilen = make_inner(inner, "partition@2700000", 0x09900000U, 0x0d900000U, 1);
 	flen = make_fit(fit, inner, ilen, "sha1");
 	CHECK(bw_fdt_patch_fit(fit, flen) == -1, "unknown reg addr refused");
-	ilen = make_inner(inner, "partition@2700000", 0x02700000U, 0x0d900000U, 1);
+	ilen = make_inner(inner, "partition@2700000", 0x02700000U, BOARD_FDT_SRC_UBI_SIZE, 1);
 	flen = make_fit(fit, inner, ilen, "sha256");
 	CHECK(bw_fdt_patch_fit(fit, flen) == -1, "sha256 hash unsupported refused");
 	memset(fit, 0x41, 256);
 	CHECK(bw_fdt_patch_fit(fit, 256) == -1, "garbage refused");
-	ilen = make_inner(inner, "partition@2700000", 0x02700000U, 0x0d900000U, 1);
+	ilen = make_inner(inner, "partition@2700000", 0x02700000U, BOARD_FDT_SRC_UBI_SIZE, 1);
 	flen = make_fit(fit, inner, ilen, "sha1");
 	CHECK(bw_fdt_patch_fit(fit, flen / 2) == -1, "truncated FIT refused");
 

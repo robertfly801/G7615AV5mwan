@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0
 # -*- coding: utf-8 -*-
 """
-G7615AV5-only BootWeb Telnet installer.
+board-profiled (G7615AV5/G7615V2) BootWeb Telnet installer.
 
 Connects to OEM Telnet, positively identifies the board (model or
 vid=104 AND the AV5 MTD layout signature; anything else refuses),
@@ -32,20 +32,21 @@ import zlib
 RECV_PORT = 39527
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
 
-# AV5 OEM layout signature: name -> size. Indices are discovered,
+# OEM layout signatures: name -> size. Indices are discovered,
 # never assumed (OEM and ZWRT number partitions differently).
-AV5_LAYOUT = {
-    "u-boot": 0x00300000,
-    "middle": 0x00600000,
-    "kernel1": 0x03000000,
-    "kernel2": 0x03000000,
+# The residence partition name differs per board (middle/dbus);
+# identity token + vid + residence name must all agree with the
+# selected board, and the other board's markers refuse.
+BOARDS = {
+    "g7615av5": {"token": "G7615AV5", "vid": "vid=104",
+                  "residence": ["middle", "middleware"], "foreign": ["G7615V2", "vid=77"]},
+    "g7615v2": {"token": "G7615V2", "vid": "vid=77",
+                 "residence": ["dbus", "preplugin"], "foreign": ["G7615AV5", "vid=104"]},
 }
-BACKUP_NAMES = ["u-boot", "others", "parameter_tags", "parameter-tags",
-                "wlan", "usercfg", "middle"]
 FOREIGN_MARKERS = ["G7611V2", "G7715", "F7610", "HX5", "vid=81", "vid=155"]
 
 
-def detect_av5_layout(evidence_txt: str, mtd_txt: str):
+def detect_board_layout(evidence_txt: str, mtd_txt: str, board: str):
     """Return (backup_list, part_sizes) or raise. Fail-closed."""
     parts = {}
     for line in mtd_txt.splitlines():
@@ -53,19 +54,29 @@ def detect_av5_layout(evidence_txt: str, mtd_txt: str):
                      line.strip())
         if m:
             parts[m.group(4)] = (int(m.group(1)), int(m.group(2), 16))
-    identity = ("G7615AV5" in evidence_txt) or ("vid=104" in evidence_txt)
-    foreign = any(mk in evidence_txt for mk in FOREIGN_MARKERS)
+    spec = BOARDS[board]
+    identity = (spec["token"] in evidence_txt) or (spec["vid"] in evidence_txt)
+    foreign = any(mk in evidence_txt
+                  for mk in FOREIGN_MARKERS + spec["foreign"])
     if not identity or foreign:
         raise RuntimeError(
-            "Not positively identified as G7615AV5 (model/vid=104); refusing.")
-    for name, size in AV5_LAYOUT.items():
+            f"Not positively identified as {spec['token']} "
+            f"(model/{spec['vid']}); refusing.")
+    residence = next((r for r in spec["residence"] if r in mtd), None)
+    if residence is None:
+        raise SystemExit(f"refusing: residence partition {spec['residence']} not found")
+    layout = {"u-boot": 0x00300000, residence: 0x00600000,
+              "kernel1": 0x03000000, "kernel2": 0x03000000}
+    for name, size in layout.items():
         if parts.get(name, (None, None))[1] != size:
             raise RuntimeError(
                 f"MTD layout mismatch: {name} expected size {size:#x}, "
                 f"got {parts.get(name)}; refusing.\n{mtd_txt}")
+    backup_names = ["u-boot", "others", "parameter_tags",
+                    "parameter-tags", "wlan", "usercfg", residence]
     backup_list = []
     seen = set()
-    for name in BACKUP_NAMES:
+    for name in backup_names:
         if name in parts and name not in seen:
             # parameter_tags / parameter-tags are the same slot
             canonical = "parameter_tags" if "parameter" in name else name
@@ -73,31 +84,31 @@ def detect_av5_layout(evidence_txt: str, mtd_txt: str):
                 continue
             seen.add(canonical)
             backup_list.append((parts[name][0], name, parts[name][1]))
-    required = {"u-boot", "others", "parameter_tags", "wlan", "usercfg", "middle"}
+    required = {"u-boot", "others", "parameter_tags", "wlan", "usercfg", residence}
     if seen != required:
         raise RuntimeError(f"Missing backup partitions: {required - seen}; refusing.")
     return backup_list
 
 
-def board_ih_name() -> bytes:
-    """BOOTWEB_IH_NAME from board.h next to this script (single source)."""
+def board_ih_name(board="g7615av5") -> bytes:
+    """BOOTWEB_IH_NAME from board_<board>.h (single source)."""
     import re
     here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "board.h"), encoding="utf-8") as f:
+    with open(os.path.join(here, f"board_{board}.h"), encoding="utf-8") as f:
         m = re.search(r'#define\s+BOOTWEB_IH_NAME\s+"([^"]+)"', f.read())
     if not m:
-        raise RuntimeError("BOOTWEB_IH_NAME not found in board.h")
+        raise RuntimeError(f"BOOTWEB_IH_NAME not found in board_{board}.h")
     return m.group(1).encode()
 
 
-def board_load_addr() -> int:
-    """BOOTWEB_LOAD_ADDR from board.h next to this script (single source)."""
+def board_load_addr(board="g7615av5") -> int:
+    """BOOTWEB_LOAD_ADDR from board_<board>.h (single source)."""
     import re
     here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "board.h"), encoding="utf-8") as f:
+    with open(os.path.join(here, f"board_{board}.h"), encoding="utf-8") as f:
         m = re.search(r"#define\s+BOOTWEB_LOAD_ADDR\s+(0x[0-9a-fA-F]+)U?", f.read())
     if not m:
-        raise RuntimeError("BOOTWEB_LOAD_ADDR not found in board.h")
+        raise RuntimeError(f"BOOTWEB_LOAD_ADDR not found in board_{board}.h")
     return int(m.group(1), 16)
 
 
@@ -107,7 +118,7 @@ ETH_VARIANT_MARKERS = {
 }
 
 
-def validate_uimage(data: bytes) -> str:
+def validate_uimage(data: bytes, board="g7615av5") -> str:
     """Local pre-check mirroring ctl/board.h: exact ih_name etc.
 
     Returns the eth variant from the embedded marker.  The marker
@@ -122,20 +133,25 @@ def validate_uimage(data: bytes) -> str:
         raise RuntimeError("Not a uImage")
     if 64 + ih_size != len(data):
         raise RuntimeError("uImage length field mismatch")
-    want_addr = board_load_addr()
+    want_addr = board_load_addr(board)
     if load != want_addr or entry != want_addr:
         raise RuntimeError(f"uImage load/entry not board.h BOOTWEB_LOAD_ADDR {want_addr:#x}")
     if data[28:32] != bytes([17, 22, 1, 0]):
         raise RuntimeError("uImage arch/type not ARM64 standalone")
-    want_name = board_ih_name().ljust(32, b"\x00")
+    want_name = board_ih_name(board).ljust(32, b"\x00")
     if data[32:64] != want_name:
-        raise RuntimeError(f"uImage ih_name is not exactly {board_ih_name()!r}")
+        raise RuntimeError(f"uImage ih_name is not exactly {board_ih_name(board)!r}")
     hdr = bytearray(data[:64])
     hdr[4:8] = b"\x00" * 4
     if zlib.crc32(bytes(hdr)) & 0xFFFFFFFF != hcrc:
         raise RuntimeError("uImage header CRC mismatch")
     if zlib.crc32(data[64:]) & 0xFFFFFFFF != dcrc:
         raise RuntimeError("uImage data CRC mismatch")
+    bfound = [b for b in BOARDS if f"BOOTWEB_BOARD={b}".encode() in data]
+    if bfound != [board]:
+        raise RuntimeError(
+            f"uImage board marker {bfound} != selected board {board}; "
+            "refusing cross-board candidate")
     found = [name for marker, name in ETH_VARIANT_MARKERS.items()
              if marker in data]
     if len(found) != 1:
@@ -419,7 +435,11 @@ def wait_bootweb_up(host: str, timeout_s: float = 60.0) -> float:
 def main() -> int:
     here = os.path.dirname(os.path.abspath(__file__))
     ap = argparse.ArgumentParser(
-        description="Install BootWeb on G7615AV5 (only) via OEM Telnet")
+        description="Install BootWeb on G7615AV5/G7615V2 via OEM Telnet")
+    ap.add_argument("--board", choices=sorted(BOARDS), default="g7615av5",
+                    help="target board; device identity, residence "
+                         "partition, ih_name and board marker must all "
+                         "match (cross-board refuses)")
     ap.add_argument("--host", default="192.168.1.1")
     ap.add_argument("--port", type=int, default=23)
     ap.add_argument("--user", default="root")
@@ -427,19 +447,24 @@ def main() -> int:
                     help="Telnet password (or set BOOTWEB_TELNET_PASSWORD); "
                          "never defaulted")
     ap.add_argument("--bootweb",
-                    default=os.path.join(here, "bootweb-g7615av5-uboothook.uImage"),
+                    default=None,
                     help="BootWeb uImage; default uboothook (first in "
                          "the ETH-HOOK.md test order, minimal hardware "
                          "touch). Native variant must be chosen "
                          "explicitly. ih_name must match board.h "
                          "BOOTWEB_IH_NAME; variant is not a model check")
-    ap.add_argument("--ctl", default=os.path.join(here, "ctl", "zx_bootweb_ctl"),
-                    help="zx_bootweb_ctl binary for the device")
+    ap.add_argument("--ctl", default=None,
+                    help="zx_bootweb_ctl binary for the device (default per --board)")
     ap.add_argument("--zx-recv", required=True,
                     help="zx_recv bootstrap receiver binary (explicit, no default)")
     ap.add_argument("--backup-dir", default=os.path.join(here, "backups"))
     ap.add_argument("--no-reboot", action="store_true")
     args = ap.parse_args()
+    if args.bootweb is None:
+        args.bootweb = os.path.join(
+            here, f"bootweb-{args.board}-uboothook.uImage")
+    if args.ctl is None:
+        args.ctl = os.path.join(here, "ctl", f"zx_bootweb_ctl-{args.board}")
 
     password = args.password or os.environ.get("BOOTWEB_TELNET_PASSWORD")
     if not password:
@@ -455,7 +480,7 @@ def main() -> int:
     ctl_data = open(args.ctl, "rb").read()
     recv_data = open(args.zx_recv, "rb").read()
     try:
-        bw_variant = validate_uimage(bw_data)
+        bw_variant = validate_uimage(bw_data, args.board)
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -476,8 +501,8 @@ def main() -> int:
         rc, mtd_txt = tn.exec_cmd("cat /proc/mtd", timeout=8.0)
         if rc != 0:
             raise RuntimeError(f"Failed reading /proc/mtd:\n{mtd_txt}")
-        backup_list = detect_av5_layout(evidence, mtd_txt)
-        print("[OK] Positively identified G7615AV5 with AV5 MTD layout.")
+        backup_list = detect_board_layout(evidence, mtd_txt, args.board)
+        print(f"[OK] Positively identified {args.board} with matching MTD layout.")
 
         print(f"[2/5] Injecting zx_recv ({len(recv_data)} B) & pushing tools "
               "(SHA256 verified on device) ...")
@@ -505,7 +530,7 @@ def main() -> int:
                 if code_part.count(0xFF) == len(code_part):
                     raise RuntimeError("u-boot backup looks erased; aborting")
 
-        print("[4/5] Installing BootWeb to middle and configuring env ...")
+        print("[4/5] Installing BootWeb to residence partition and configuring env ...")
         rc, out = tn.exec_cmd(f"/tmp/zx_bootweb_ctl install /tmp/{bw_name}",
                               timeout=30.0)
         if rc != 0:

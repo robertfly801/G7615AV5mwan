@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * WebUI for the G7615AV5 recovery console. Every destructive or
+ * WebUI for the recovery console (board from board.h). Every destructive or
  * sensitive action: POST arm endpoint (uploads first) -> 202 pending;
  * hold a device recovery button 1 s within 30 s while the page polls
  * /api/gate_status; page POSTs /api/execute?token=... with the
@@ -9,11 +9,12 @@
  */
 #ifndef BOOTWEB_WEBUI_H
 #define BOOTWEB_WEBUI_H
+#include "board.h"
 
 static const char BOOTWEB_HTML[] =
 "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-"<title>G7615AV5 BootWeb 恢复台</title><style>"
+"<title>" BOOTWEB_IH_NAME " 恢复台</title><style>"
 "body{font-family:system-ui,sans-serif;background:#111827;color:#e5e7eb;margin:0;padding:20px}"
 ".card{max-width:860px;margin:0 auto 16px;background:#1f2937;border:1px solid #374151;border-radius:12px;padding:18px}"
 "h1{font-size:22px;margin:0 0 6px}h2{font-size:16px;margin:0 0 10px;color:#93c5fd}"
@@ -26,7 +27,7 @@ static const char BOOTWEB_HTML[] =
 "progress{width:100%;height:14px}table{width:100%;border-collapse:collapse;font-size:13px}"
 "td,th{border-bottom:1px solid #374151;padding:6px 4px;text-align:left}"
 "input[type=file]{max-width:100%;margin:6px 0}</style></head><body>"
-"<div class='card'><h1>G7615AV5 BootWeb 恢复台</h1>"
+"<div class='card'><h1>" BOOTWEB_IH_NAME " 恢复台</h1>"
 "<div class='sub' id='info'>正在读取设备状态…</div>"
 "<div class='warn'>安全说明：刷机、重建 UBI、还原分区、进入/恢复原厂、下载备份都需要<b>物理确认</b>。"
 "点击操作后，请在 30 秒内<b>按住设备任意恢复按键（Reset / WLAN / LED）1 秒</b>，页面会自动执行。"
@@ -75,7 +76,7 @@ static const char BOOTWEB_HTML[] =
 "tb.appendChild(tr);});"
 "}).catch(function(){$('info').textContent='读取设备状态失败，请检查网线连接。'})}"
 "function waitConfirm(name,isBackup,filename){var t0=Date.now();"
-"log(name+' 已登记。请在 30 秒内按住设备任意恢复按键（Reset/WLAN/LED）1 秒…');"
+"log(name+' 已登记。请在 30 秒内按住设备恢复按键（Reset）1 秒…');"
 "var iv=setInterval(function(){"
 "if(Date.now()-t0>35000){clearInterval(iv);setBusy(false);log(name+' 物理确认超时，已取消。请重新发起。');return;}"
 "fetch('/api/gate_status').then(function(r){return r.json()}).then(function(d){"

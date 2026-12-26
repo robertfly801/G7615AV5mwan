@@ -73,14 +73,14 @@ static size_t build_sysupgrade(uint8_t *out, const char *board,
 	make_kernel(kern, sizeof(kern));
 	make_root(root, sizeof(root));
 	snprintf(control, sizeof(control), "BOARD=%s\n", board);
-	pos += tar_member(out + pos, "sysupgrade-zte_g7615av5/kernel", kern, sizeof(kern));
+	pos += tar_member(out + pos, "sysupgrade-" BOARD_SYSUPGRADE_BOARD "/kernel", kern, sizeof(kern));
 	if (dup_kernel)
-		pos += tar_member(out + pos, "sysupgrade-zte_g7615av5/kernel", kern, sizeof(kern));
-	pos += tar_member(out + pos, "sysupgrade-zte_g7615av5/root", root, sizeof(root));
-	pos += tar_member(out + pos, "sysupgrade-zte_g7615av5/CONTROL",
+		pos += tar_member(out + pos, "sysupgrade-" BOARD_SYSUPGRADE_BOARD "/kernel", kern, sizeof(kern));
+	pos += tar_member(out + pos, "sysupgrade-" BOARD_SYSUPGRADE_BOARD "/root", root, sizeof(root));
+	pos += tar_member(out + pos, "sysupgrade-" BOARD_SYSUPGRADE_BOARD "/CONTROL",
 			  (const uint8_t *)control, strlen(control));
 	if (unknown)
-		pos += tar_member(out + pos, "sysupgrade-zte_g7615av5/evil",
+		pos += tar_member(out + pos, "sysupgrade-" BOARD_SYSUPGRADE_BOARD "/evil",
 				  kern, 512);
 	memset(out + pos, 0, 1024);
 	pos += 1024;
@@ -168,18 +168,18 @@ int main(int argc, char **argv)
 	sha1_sum("abc", 3, digest);
 	CHECK(memcmp(digest, sha1_abc, 20) == 0, "sha1 vector");
 
-	len = build_sysupgrade(buf, "zte_g7615av5", 0, 0, 0);
+	len = build_sysupgrade(buf, BOARD_SYSUPGRADE_BOARD, 0, 0, 0);
 	CHECK(bw_check_sysupgrade(buf, len, &sinfo) == 0, "synthetic sysupgrade ok");
 	CHECK(sinfo.kern_len == 1024 && sinfo.root_len == 8192, "synthetic offsets");
 	len = build_sysupgrade(buf, "zte_g7611v2", 0, 0, 0);
 	CHECK(bw_check_sysupgrade(buf, len, &sinfo) != 0, "wrong board CONTROL");
-	len = build_sysupgrade(buf, "zte_g7615av5", 1, 0, 0);
+	len = build_sysupgrade(buf, BOARD_SYSUPGRADE_BOARD, 1, 0, 0);
 	CHECK(bw_check_sysupgrade(buf, len, &sinfo) != 0, "duplicate kernel");
-	len = build_sysupgrade(buf, "zte_g7615av5", 0, 1, 0);
+	len = build_sysupgrade(buf, BOARD_SYSUPGRADE_BOARD, 0, 1, 0);
 	CHECK(bw_check_sysupgrade(buf, len, &sinfo) != 0, "unknown member");
-	len = build_sysupgrade(buf, "zte_g7615av5", 0, 0, 1);
+	len = build_sysupgrade(buf, BOARD_SYSUPGRADE_BOARD, 0, 0, 1);
 	CHECK(bw_check_sysupgrade(buf, len, &sinfo) != 0, "trailing garbage");
-	len = build_sysupgrade(buf, "zte_g7615av5", 0, 0, 0);
+	len = build_sysupgrade(buf, BOARD_SYSUPGRADE_BOARD, 0, 0, 0);
 	buf[10] ^= 0xff;	/* break tar checksum */
 	CHECK(bw_check_sysupgrade(buf, len, &sinfo) != 0, "tar checksum");
 	CHECK(bw_check_sysupgrade(buf, 100, &sinfo) != 0, "truncated tar");
