@@ -29,6 +29,7 @@ jobs:
         variant: [native, uboot-hook]
     steps:
       - id: vars
+        working-directory: .
         run: |
           if [ "${{ matrix.variant }}" = "native" ]; then echo "suffix=native" >> "$GITHUB_OUTPUT";
           elif [ "${{ matrix.variant }}" = "uboot-hook" ]; then echo "suffix=uboothook" >> "$GITHUB_OUTPUT";
