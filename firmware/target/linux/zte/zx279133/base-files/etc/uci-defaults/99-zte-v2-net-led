@@ -1,0 +1,11 @@
+#!/bin/sh
+# G7615V2 broadband (net) lamp follows WAN dial state (fxfall/ZWRT#639).
+# Board-gated: other boards keep the pond default (PON service state).
+# Only seed when unset so a user choice survives sysupgrade.
+
+. /lib/functions.sh
+
+[ "$(board_name)" = "zte,g7615v2" ] || exit 0
+[ -n "$(uci -q get pon.main.net_led)" ] && exit 0
+uci -q set pon.main.net_led='wan' && uci -q commit pon
+exit 0

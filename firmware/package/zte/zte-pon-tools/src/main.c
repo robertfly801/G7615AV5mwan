@@ -1206,17 +1206,19 @@ static void pon_leds_apply(struct zte_pond_ctx *ctx, int8_t pon_mode,
  * WAN dial-state source for the net (broadband) LED. Reads the existing
  * netifd ubus object; no shell polling and no second daemon.
  */
-enum { WAN_IF_UP, WAN_IF_PENDING, WAN_IF_V4, __WAN_IF_MAX };
+enum { WAN_IF_UP, WAN_IF_PENDING, WAN_IF_V4, WAN_IF_V6, __WAN_IF_MAX };
 static const struct blobmsg_policy wan_if_policy[] = {
 	[WAN_IF_UP]      = { .name = "up",       .type = BLOBMSG_TYPE_BOOL },
 	[WAN_IF_PENDING] = { .name = "pending", .type = BLOBMSG_TYPE_BOOL },
 	[WAN_IF_V4]      = { .name = "ipv4-address", .type = BLOBMSG_TYPE_ARRAY },
+	[WAN_IF_V6]      = { .name = "ipv6-address", .type = BLOBMSG_TYPE_ARRAY },
 };
 
 struct wan_if_cb_data {
 	bool up;
 	bool pending;
 	bool v4;
+	bool parsed;
 };
 
 static void wan_if_cb(struct ubus_request *req, int type,
@@ -1232,31 +1234,33 @@ static void wan_if_cb(struct ubus_request *req, int type,
 	if (blobmsg_parse(wan_if_policy, __WAN_IF_MAX, tb,
 			  blob_data(msg), blob_len(msg)) != 0)
 		return;
+	d->parsed = true;
 	if (tb[WAN_IF_UP])
 		d->up = blobmsg_get_bool(tb[WAN_IF_UP]);
 	if (tb[WAN_IF_PENDING])
 		d->pending = blobmsg_get_bool(tb[WAN_IF_PENDING]);
-	if (tb[WAN_IF_V4])
-		d->v4 = blobmsg_data_len(tb[WAN_IF_V4]) > 0;
+	if ((tb[WAN_IF_V4] && blobmsg_data_len(tb[WAN_IF_V4]) > 0) ||
+	    (tb[WAN_IF_V6] && blobmsg_data_len(tb[WAN_IF_V6]) > 0))
+		d->v4 = true;
 }
 
 static int wan_if_link_mode(struct zte_pond_ctx *ctx)
 {
-	struct ubus_context *ub;
 	struct wan_if_cb_data d = { 0 };
 	struct blob_buf b = { 0 };
 	uint32_t id = 0;
 	int ret = -1;
 
-	(void)ctx;
-	ub = ubus_connect(NULL);
-	if (!ub)
+	if (!ctx->ubus_ctx)
+		ctx->ubus_ctx = ubus_connect(NULL);
+	if (!ctx->ubus_ctx)
 		return -1;
 	blob_buf_init(&b, 0);
-	if (ubus_lookup_id(ub, "network.interface.wan", &id) != UBUS_STATUS_OK)
-		goto out;
-	if (ubus_invoke(ub, id, "status", b.head, wan_if_cb, &d, 1000) !=
+	if (ubus_lookup_id(ctx->ubus_ctx, "network.interface.wan", &id) !=
 	    UBUS_STATUS_OK)
+		goto out;
+	if (ubus_invoke(ctx->ubus_ctx, id, "status", b.head, wan_if_cb, &d,
+			1000) != UBUS_STATUS_OK || !d.parsed)
 		goto out;
 	if (d.up && d.v4)
 		ret = 2;
@@ -1266,7 +1270,10 @@ static int wan_if_link_mode(struct zte_pond_ctx *ctx)
 		ret = 0;
 out:
 	blob_buf_free(&b);
-	ubus_free(ub);
+	if (ret < 0 && ctx->ubus_ctx) {
+		ubus_free(ctx->ubus_ctx);
+		ctx->ubus_ctx = NULL;
+	}
 	return ret;
 }
 
@@ -1281,11 +1288,23 @@ static int net_mode_for_source(struct zte_pond_ctx *ctx, int8_t pon_net_mode)
 	now_ms = zte_mono_ms();
 	if (now_ms < ctx->next_net_wan_poll_ms && ctx->led_net_wan_mode >= 0)
 		return ctx->led_net_wan_mode;
-	ctx->next_net_wan_poll_ms = now_ms + 1000ULL;
 	w = wan_if_link_mode(ctx);
-	if (w >= 0)
+	if (w >= 0) {
 		ctx->led_net_wan_mode = w;
-	return ctx->led_net_wan_mode >= 0 ? ctx->led_net_wan_mode : 0;
+		ctx->net_wan_failures = 0;
+		ctx->next_net_wan_poll_ms = now_ms + 1000ULL;
+		return w;
+	}
+	/* ubus/netifd unavailable: keep last state briefly, then fall
+	 * back to the PON-derived mode instead of reporting stale state
+	 * forever; back off so a missing wan object is not retried at 1 Hz. */
+	if (++ctx->net_wan_failures >= 5) {
+		ctx->led_net_wan_mode = -1;
+		ctx->next_net_wan_poll_ms = now_ms + 10000ULL;
+		return pon_net_mode;
+	}
+	ctx->next_net_wan_poll_ms = now_ms + 1000ULL;
+	return ctx->led_net_wan_mode >= 0 ? ctx->led_net_wan_mode : pon_net_mode;
 }
 
 static void pon_leds_update_net(struct zte_pond_ctx *ctx)

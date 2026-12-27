@@ -486,6 +486,7 @@ struct zte_oam_ctc_port {
 	uint8_t group_num_max;
 };
 
+struct ubus_context;
 struct zte_pond_ctx {
 	struct zte_factory_info fac;
 	struct zte_uci_cfg cfg;
@@ -653,6 +654,8 @@ struct zte_pond_ctx {
 	bool led_net_uci_owned;
 	int8_t led_net_wan_mode;    /* -1 unknown, 0 off, 1 dialing, 2 online */
 	uint64_t next_net_wan_poll_ms;
+	struct ubus_context *ubus_ctx; /* incomplete type, main.c includes libubus.h */ /* persistent, for net LED wan poll */
+	unsigned int net_wan_failures;
 	uint64_t next_led_poll_ms;
 	uint64_t next_led_own_check_ms;
 	uint64_t next_peers_sync_ms;

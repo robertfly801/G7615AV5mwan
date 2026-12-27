@@ -7,5 +7,5 @@ for ubusobj in $ubusobjs; do
 	ubus -S call $ubusobj wps_start && wps_done=1
 done
 [ $wps_done = 1 ] || exit 1
-/etc/wps-led.sh on
+/etc/wps-led.sh on || true
 

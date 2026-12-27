@@ -675,8 +675,10 @@ _pr639_checks = (
       "max-brightness = <1>;"), ('function = "pon";\n\t		gpios',)),
     ("firmware/target/linux/zte/zx279133/config-7.3",
      ("CONFIG_LEDS_PWM=y",), ("# CONFIG_LEDS_PWM is not set",)),
+    ("firmware/target/linux/zte/zx279133/base-files/etc/uci-defaults/99-zte-v2-net-led",
+     ('"zte,g7615v2"', "pon.main.net_led='wan'"), ()),
     ("firmware/package/zte/zte-pon-tools/files/pon.config",
-     ("option net_led 'wan'",), ()),
+     (), ("option net_led 'wan'",)),
     ("firmware/package/zte/zte-pon-tools/src/main.c",
      ("net_mode_for_source", "network.interface.wan"), ()),
     ("firmware/package/network/config/wifi-scripts/files/etc/rc.wps/40-wps_ap",
@@ -698,6 +700,25 @@ for _rel, _needles, _banned in _pr639_checks:
     for _b in _banned:
         if _b in _t:
             err(f"pr639 gate: {_rel} regressed to banned pattern {_b!r}")
+
+# fxfall/ZWRT PR #641 (open, closes #600): optional external OEM SRAM
+# patch loading for RTL8221B-VB-CG. Mechanism only: no closed microcode
+# blob may enter the tree (counterexample: a shipped .bin fails below).
+_pr641_patch = ROOT / "firmware/target/linux/zte/patches-7.3/743-net-phy-realtek-rtl8221b-zte-external-firmware.patch"
+if not _pr641_patch.is_file():
+    err("pr641 gate: 743 patch missing")
+else:
+    _t = _pr641_patch.read_text()
+    for _n in ("request_firmware_direct", "zte/rtl8221b-vb-cg-patch.bin",
+               "RTL_8221B_VB_CG", "0x0018", "zte,zx279132", "zte,zx279133"):
+        if _n not in _t:
+            err(f"pr641 gate: 743 patch lost marker {_n!r}")
+for _rel in ("firmware/target/linux/zte/tools/extract-rtl8221b-oem-patch.py",
+             "firmware/docs/diagnostics/rtl8221b-oem-phy-firmware.md"):
+    if not (ROOT / _rel).is_file():
+        err(f"pr641 gate: {_rel} missing")
+for _blob in ROOT.glob("firmware/**/rtl8221b-vb-cg-patch.bin"):
+    err(f"pr641 gate: closed microcode blob must not ship: {_blob}")
 
 _v2dts = ROOT / "firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615v2.dts"
 if _v2dts.is_file() and _v2dts.read_text().count("#cooling-cells = <2>;") != 2:
