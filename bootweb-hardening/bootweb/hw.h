@@ -63,9 +63,12 @@
 #define GPIO_LED_POWER		SR_GPIO_PIN(11)
 #else
 /* G7615V2 direct-GPIO LEDs, active-low, telecom measured table
- * (fxfall/ZWRT#414): power gpio1.6, wlan gpio1.13, wps gpio0.6;
- * pon gpio1.12, los gpio1.11, lan1 gpio4.2. WPS/WLAN button GPIOs
- * unknown: gate is Reset-only, other buttons not probed. */
+ * (fxfall/ZWRT#414, #639): power gpio1.6, wlan gpio1.13, wps gpio0.6;
+ * net (broadband) gpio1.12, los gpio1.11, lan1 gpio4.2. The PON
+ * registration lamp is PWM3, not driven here; GPIO_LED_PON below is
+ * the net lamp pin. #639 measured WPS button gpio0.0 and WLAN switch
+ * gpio1.14 in Linux, but pinmux here is unverified and Reset alone
+ * suffices: gate stays Reset-only, other buttons not probed. */
 #define GPIO_BTN_LED		0xffffffffU
 #define GPIO_BTN_WLAN		0xffffffffU
 #define GPIO_LED_WLAN		29U	/* gpio1.13 */

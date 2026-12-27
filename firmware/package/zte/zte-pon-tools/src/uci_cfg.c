@@ -2291,6 +2291,13 @@ static void apply_common_pon_opt(struct zte_uci_cfg *cfg, const char *key,
 	} else if ((!strcmp(key, "registration_id") || !strcmp(key, "regid")) &&
 		   *val && (!only_if_empty || !cfg->regid[0])) {
 		cfg_copy_field(cfg, key, cfg->regid, sizeof(cfg->regid), sizeof(cfg->regid) - 1, val);
+	} else if (!strcmp(key, "net_led") && *val) {
+		if (!strcasecmp(val, "wan"))
+			snprintf(cfg->net_led_source, sizeof(cfg->net_led_source),
+				 "wan");
+		else
+			snprintf(cfg->net_led_source, sizeof(cfg->net_led_source),
+				 "pon");
 	} else if (!strcmp(key, "loid") && *val && (!only_if_empty || !cfg->loid[0])) {
 		cfg_copy_field(cfg, key, cfg->loid, sizeof(cfg->loid), 24, val);
 	} else if ((!strcmp(key, "loid_password") || !strcmp(key, "loid_passwd")) &&
@@ -2773,6 +2780,7 @@ int zte_load_uci_cfg(const char *pon_cfg_path, const char *legacy_zte_cfg_path,
 		snprintf(out->netdev, sizeof(out->netdev), "%s", detected_dev);
 	else
 		snprintf(out->netdev, sizeof(out->netdev), "pon");
+	snprintf(out->net_led_source, sizeof(out->net_led_source), "pon");
 	snprintf(out->oam_profile, sizeof(out->oam_profile), "ctc");
 	snprintf(out->epon_auth_mode, sizeof(out->epon_auth_mode), "auto");
 	snprintf(out->operator_id, sizeof(out->operator_id), "CTC");

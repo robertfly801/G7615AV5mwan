@@ -13,7 +13,7 @@ define Package/zte-pon-tools
   SECTION:=utils
   CATEGORY:=Utilities
   TITLE:=ZTE ZX279133/ZX279132 Native PON v2.2 Daemon & Control Suite
-  DEPENDS:=@TARGET_zte +zte-core +kmod-zte-npu-pon +kmod-i2c-gpio +zlib
+  DEPENDS:=@TARGET_zte +zte-core +kmod-zte-npu-pon +kmod-i2c-gpio +zlib +libubox +libubus
 endef
 
 define Package/zte-pon-tools/description

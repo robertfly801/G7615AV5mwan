@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "zte_pond.h"
 
+#include <libubus.h>
+#include <libubox/blobmsg.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -906,6 +908,8 @@ static void pon_leds_init(struct zte_pond_ctx *ctx)
 	ctx->led_pon_mode = -1;
 	ctx->led_los_mode = -1;
 	ctx->led_net_mode = -1;
+	ctx->led_net_wan_mode = -1;
+	ctx->next_net_wan_poll_ms = 0;
 	ctx->led_pon_uci_owned = false;
 	ctx->led_los_uci_owned = false;
 	ctx->led_net_uci_owned = false;
@@ -1198,13 +1202,100 @@ static void pon_leds_apply(struct zte_pond_ctx *ctx, int8_t pon_mode,
 			  ctx->led_net_uci_owned, true);
 }
 
+/*
+ * WAN dial-state source for the net (broadband) LED. Reads the existing
+ * netifd ubus object; no shell polling and no second daemon.
+ */
+enum { WAN_IF_UP, WAN_IF_PENDING, WAN_IF_V4, __WAN_IF_MAX };
+static const struct blobmsg_policy wan_if_policy[] = {
+	[WAN_IF_UP]      = { .name = "up",       .type = BLOBMSG_TYPE_BOOL },
+	[WAN_IF_PENDING] = { .name = "pending", .type = BLOBMSG_TYPE_BOOL },
+	[WAN_IF_V4]      = { .name = "ipv4-address", .type = BLOBMSG_TYPE_ARRAY },
+};
+
+struct wan_if_cb_data {
+	bool up;
+	bool pending;
+	bool v4;
+};
+
+static void wan_if_cb(struct ubus_request *req, int type,
+		      struct blob_attr *msg)
+{
+	struct wan_if_cb_data *d = req->priv;
+	struct blob_attr *tb[__WAN_IF_MAX];
+
+	(void)type;
+	if (!msg || !d)
+		return;
+	memset(tb, 0, sizeof(tb));
+	if (blobmsg_parse(wan_if_policy, __WAN_IF_MAX, tb,
+			  blob_data(msg), blob_len(msg)) != 0)
+		return;
+	if (tb[WAN_IF_UP])
+		d->up = blobmsg_get_bool(tb[WAN_IF_UP]);
+	if (tb[WAN_IF_PENDING])
+		d->pending = blobmsg_get_bool(tb[WAN_IF_PENDING]);
+	if (tb[WAN_IF_V4])
+		d->v4 = blobmsg_data_len(tb[WAN_IF_V4]) > 0;
+}
+
+static int wan_if_link_mode(struct zte_pond_ctx *ctx)
+{
+	struct ubus_context *ub;
+	struct wan_if_cb_data d = { 0 };
+	struct blob_buf b = { 0 };
+	uint32_t id = 0;
+	int ret = -1;
+
+	(void)ctx;
+	ub = ubus_connect(NULL);
+	if (!ub)
+		return -1;
+	blob_buf_init(&b, 0);
+	if (ubus_lookup_id(ub, "network.interface.wan", &id) != UBUS_STATUS_OK)
+		goto out;
+	if (ubus_invoke(ub, id, "status", b.head, wan_if_cb, &d, 1000) !=
+	    UBUS_STATUS_OK)
+		goto out;
+	if (d.up && d.v4)
+		ret = 2;
+	else if (d.pending || (d.up && !d.v4))
+		ret = 1;
+	else
+		ret = 0;
+out:
+	blob_buf_free(&b);
+	ubus_free(ub);
+	return ret;
+}
+
+static int net_mode_for_source(struct zte_pond_ctx *ctx, int8_t pon_net_mode)
+{
+	int w;
+	uint64_t now_ms;
+
+	if (strcasecmp(ctx->cfg.net_led_source, "wan") != 0)
+		return pon_net_mode;
+
+	now_ms = zte_mono_ms();
+	if (now_ms < ctx->next_net_wan_poll_ms && ctx->led_net_wan_mode >= 0)
+		return ctx->led_net_wan_mode;
+	ctx->next_net_wan_poll_ms = now_ms + 1000ULL;
+	w = wan_if_link_mode(ctx);
+	if (w >= 0)
+		ctx->led_net_wan_mode = w;
+	return ctx->led_net_wan_mode >= 0 ? ctx->led_net_wan_mode : 0;
+}
+
 static void pon_leds_update_net(struct zte_pond_ctx *ctx)
 {
 	int8_t net_mode;
 
 	if (!ctx->led_net_dir[0])
 		return;
-	net_mode = (ctx->channel_available && ctx->service_ready) ? 2 : 0;
+	net_mode = net_mode_for_source(ctx,
+		(ctx->channel_available && ctx->service_ready) ? 2 : 0);
 	pon_leds_refresh_ownership(ctx, zte_mono_ms(),
 				   net_mode != ctx->led_net_mode);
 	pon_led_apply_one(ctx, ctx->led_net_dir, net_mode, &ctx->led_net_mode,
@@ -1427,8 +1518,8 @@ static void sync_kernel_state(struct zte_pond_ctx *ctx)
 		}
 		ctx->last_onu_state = info.onu_state;
 		ctx->last_onu_id = info.onu_id;
-		net_mode = (mpcp_up &&
-			    (ctx->service_ready || info.service_ready)) ? 2 : 0;
+		net_mode = net_mode_for_source(ctx,
+			(mpcp_up && (ctx->service_ready || info.service_ready)) ? 2 : 0);
 		pon_leds_apply(ctx, pon_mode, los_mode, net_mode);
 		return;
 	}
@@ -1492,8 +1583,9 @@ static void sync_kernel_state(struct zte_pond_ctx *ctx)
 		ctx->last_onu_id = info.onu_id;
 	}
 
-	net_mode = (ctx->channel_available &&
-		    (ctx->service_ready || info.service_ready)) ? 2 : 0;
+	net_mode = net_mode_for_source(ctx,
+		(ctx->channel_available &&
+		 (ctx->service_ready || info.service_ready)) ? 2 : 0);
 	pon_leds_apply(ctx, pon_mode, los_mode, net_mode);
 }
 

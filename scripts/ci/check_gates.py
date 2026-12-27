@@ -662,6 +662,43 @@ for _rel, _needles, _banned in _v2_checks:
     for _b in _banned:
         if _b in _t:
             err(f"multi-model gate: {_rel} contains cross-board marker {_b!r}")
+# fxfall/ZWRT PR #639 (open, telecom V2 vid=77 measured): front-panel
+# LED/button mapping. Counterexamples: gpio1.12 still named pon, missing
+# PWM PON lamp, or net_led default regressing to pon each fail below.
+_pr639_checks = (
+    ("firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615v2.dts",
+     ('button-wps {', "gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;",
+      "linux,code = <KEY_WPS_BUTTON>;", 'button-rfkill {',
+      "gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;",
+      "linux,code = <KEY_RFKILL>;", 'led-net {', 'function = "net";',
+      'compatible = "pwm-leds";', "pwms = <&pwm 3 1000000 PWM_POLARITY_INVERTED>;",
+      "max-brightness = <1>;"), ('function = "pon";\n\t		gpios',)),
+    ("firmware/target/linux/zte/zx279133/config-7.3",
+     ("CONFIG_LEDS_PWM=y",), ("# CONFIG_LEDS_PWM is not set",)),
+    ("firmware/package/zte/zte-pon-tools/files/pon.config",
+     ("option net_led 'wan'",), ()),
+    ("firmware/package/zte/zte-pon-tools/src/main.c",
+     ("net_mode_for_source", "network.interface.wan"), ()),
+    ("firmware/package/network/config/wifi-scripts/files/etc/rc.wps/40-wps_ap",
+     ("/etc/wps-led.sh on",), ()),
+    ("firmware/package/network/config/wifi-scripts/files/etc/wps-led.sh",
+     ("green:wps", "wps_credentials"), ()),
+    ("firmware/target/linux/zte/zx279133/base-files/etc/uci-defaults/99-zte-leds-sync",
+     ('add_netdev_led "wlan" "WIFI2G"',), ()),
+)
+for _rel, _needles, _banned in _pr639_checks:
+    _p = ROOT / _rel
+    if not _p.is_file():
+        err(f"pr639 gate: {_rel} missing")
+        continue
+    _t = _p.read_text()
+    for _n in _needles:
+        if _n not in _t:
+            err(f"pr639 gate: {_rel} lost marker {_n!r}")
+    for _b in _banned:
+        if _b in _t:
+            err(f"pr639 gate: {_rel} regressed to banned pattern {_b!r}")
+
 _v2dts = ROOT / "firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615v2.dts"
 if _v2dts.is_file() and _v2dts.read_text().count("#cooling-cells = <2>;") != 2:
     err("multi-model gate: G7615V2 DTS must set #cooling-cells on both CPUs exactly")

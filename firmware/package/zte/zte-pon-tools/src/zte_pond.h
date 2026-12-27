@@ -316,6 +316,7 @@ struct zte_uci_cfg {
 	uint8_t pon_mode;
 	char mode_str[24];
 	char netdev[16];
+	char net_led_source[16]; /* "pon" (default) | "wan" (WAN dial state) */
 	char sn[20];
 	uint8_t sn_bytes[8];
 	char pon_mac[24];
@@ -650,6 +651,8 @@ struct zte_pond_ctx {
 	bool led_pon_uci_owned;
 	bool led_los_uci_owned;
 	bool led_net_uci_owned;
+	int8_t led_net_wan_mode;    /* -1 unknown, 0 off, 1 dialing, 2 online */
+	uint64_t next_net_wan_poll_ms;
 	uint64_t next_led_poll_ms;
 	uint64_t next_led_own_check_ms;
 	uint64_t next_peers_sync_ms;

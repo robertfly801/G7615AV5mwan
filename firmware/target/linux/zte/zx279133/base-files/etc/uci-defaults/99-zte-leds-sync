@@ -188,6 +188,16 @@ for idx in 1 2 3 4; do
 	done
 done
 
+	# Seed the WLAN lamp (2.4G AP) as a netdev link/tx/rx default, mirroring
+	# the LAN port LEDs. One LED binds one netdev, so only the 2G AP is
+	# seeded; the section stays editable in LuCI. Reconcile skips it if a
+	# WLAN LED is already configured for green:wlan.
+	wlan_led=""
+	for cand in /sys/class/leds/*:wlan; do
+		[ -e "$cand" ] && { wlan_led="$cand"; break; }
+	done
+	[ -n "$wlan_led" ] && add_netdev_led "wlan" "WIFI2G" "${wlan_led##*/}" "phy0-ap0" "link tx rx"
+
 [ "$CHANGED" = "1" ] && uci -q commit system
 
 exit 0
