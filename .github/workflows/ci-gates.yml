@@ -32,6 +32,9 @@ jobs:
       - name: Run fail-closed gates
         run: python3 scripts/ci/check_gates.py
 
+      - name: Installer layout gate (real-device /proc/mtd fixtures)
+        run: python3 bootweb-hardening/tests/test_installer_layout.py
+
       - name: Shellcheck repository scripts
         run: |
           set -euo pipefail

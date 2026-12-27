@@ -47,7 +47,7 @@ FOREIGN_MARKERS = ["G7611V2", "G7715", "F7610", "HX5", "vid=81", "vid=155"]
 
 
 def detect_board_layout(evidence_txt: str, mtd_txt: str, board: str):
-    """Return (backup_list, part_sizes) or raise. Fail-closed."""
+    """Return (backup_list, residence_idx) or raise. Fail-closed."""
     parts = {}
     for line in mtd_txt.splitlines():
         m = re.match(r'^mtd(\d+):\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+"([^"]+)"',
@@ -62,7 +62,7 @@ def detect_board_layout(evidence_txt: str, mtd_txt: str, board: str):
         raise RuntimeError(
             f"Not positively identified as {spec['token']} "
             f"(model/{spec['vid']}); refusing.")
-    residence = next((r for r in spec["residence"] if r in mtd), None)
+    residence = next((r for r in spec["residence"] if r in parts), None)
     if residence is None:
         raise SystemExit(f"refusing: residence partition {spec['residence']} not found")
     layout = {"u-boot": 0x00300000, residence: 0x00600000,
@@ -72,8 +72,11 @@ def detect_board_layout(evidence_txt: str, mtd_txt: str, board: str):
             raise RuntimeError(
                 f"MTD layout mismatch: {name} expected size {size:#x}, "
                 f"got {parts.get(name)}; refusing.\n{mtd_txt}")
-    backup_names = ["u-boot", "others", "parameter_tags",
-                    "parameter-tags", "wlan", "usercfg", residence]
+    # OEM name forms seen on devices: "parameter tags" (space,
+    # G7615V2 telecom P1T2 /proc/mtd) and underscore/hyphen forms.
+    backup_names = ["u-boot", "others", "parameter tags",
+                    "parameter_tags", "parameter-tags",
+                    "wlan", "usercfg", residence]
     backup_list = []
     seen = set()
     for name in backup_names:
@@ -87,7 +90,38 @@ def detect_board_layout(evidence_txt: str, mtd_txt: str, board: str):
     required = {"u-boot", "others", "parameter_tags", "wlan", "usercfg", residence}
     if seen != required:
         raise RuntimeError(f"Missing backup partitions: {required - seen}; refusing.")
-    return backup_list
+    return backup_list, (residence, parts[residence][0])
+
+
+def check_residence_not_mounted(mounts_txt: str, residence) -> None:
+    """Refuse while the residence partition is mounted.
+
+    ctl raw-writes the residence partition; a live filesystem on it
+    (G7615V2 telecom: dbus jffs2 rw on /usr/local/ct) can write back
+    cached data over BootWeb. Never auto-umount or kill processes:
+    the operator stops services and umounts first. Fail-closed on
+    unparsable input: a running system never has empty /proc/mounts,
+    so empty/truncated readback is a read failure, not "not mounted".
+    Matches every source form the kernel emits for an MTD partition:
+    /dev/mtdblock<N> (any /dev prefix), bare mtdblock<N>, and the
+    jffs2 by-name form mtd:<name>."""
+    name, idx = residence
+    sources = {f"mtdblock{idx}", f"mtd:{name}"}
+    parsed = 0
+    for line in mounts_txt.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        parsed += 1
+        if fields[0].rsplit("/", 1)[-1] in sources or fields[0] in sources:
+            raise RuntimeError(
+                f"Residence partition {name} (mtd{idx}) is mounted on "
+                f"{fields[1]}; refusing. Stop its services and umount "
+                "it first, then re-run the installer.")
+    if parsed == 0:
+        raise RuntimeError(
+            "Empty/unparsable /proc/mounts; refusing without a "
+            "residence mount check")
 
 
 def board_ih_name(board="g7615av5") -> bytes:
@@ -501,7 +535,12 @@ def main() -> int:
         rc, mtd_txt = tn.exec_cmd("cat /proc/mtd", timeout=8.0)
         if rc != 0:
             raise RuntimeError(f"Failed reading /proc/mtd:\n{mtd_txt}")
-        backup_list = detect_board_layout(evidence, mtd_txt, args.board)
+        backup_list, residence = detect_board_layout(evidence, mtd_txt, args.board)
+        rc, mounts_txt = tn.exec_cmd("cat /proc/mounts", timeout=8.0)
+        if rc != 0:
+            raise RuntimeError("Failed reading /proc/mounts; refusing "
+                               "without residence mount check")
+        check_residence_not_mounted(mounts_txt, residence)
         print(f"[OK] Positively identified {args.board} with matching MTD layout.")
 
         print(f"[2/5] Injecting zx_recv ({len(recv_data)} B) & pushing tools "
@@ -529,6 +568,13 @@ def main() -> int:
                 code_part = blob[:0x280000]
                 if code_part.count(0xFF) == len(code_part):
                     raise RuntimeError("u-boot backup looks erased; aborting")
+
+        # Re-check immediately before the raw write: OEM services
+        # may have re-mounted the residence during backup.
+        rc, mounts_txt = tn.exec_cmd("cat /proc/mounts", timeout=8.0)
+        if rc != 0:
+            raise RuntimeError("Failed re-reading /proc/mounts; refusing")
+        check_residence_not_mounted(mounts_txt, residence)
 
         print("[4/5] Installing BootWeb to residence partition and configuring env ...")
         rc, out = tn.exec_cmd(f"/tmp/zx_bootweb_ctl install /tmp/{bw_name}",

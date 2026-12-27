@@ -57,6 +57,11 @@
 - 安装器：`bootweb-hardening/bootweb/install_from_telnet.py --board g7615v2`
   （身份 vid=77 + dbus 分区 + ih_name + board marker 四重校验，
   强制备份后才安装；实机未验）。
+- **硬前置（2026-12-27 实机定版）**：电信版 dbus 挂载 jffs2 rw
+  于 `/usr/local/ct`。运行安装器前必须停相关服务并
+  `umount /usr/local/ct`，确认 mount 表无 mtdblock8；安装器
+  检测到驻留分区仍挂载会拒绝（不自动 umount、不杀进程）。
+  umount 失败停下查占用，不强写。
 - 设备侧：`zte-boot` 运行时识别机型，跨机型 BootWeb 更新互拒。
 - AV5 工具 `flash_g7615av5.py` 对 V2 必须拒绝（机型/布局校验），
   不得改名套用。
