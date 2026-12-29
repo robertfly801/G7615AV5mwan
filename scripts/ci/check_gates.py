@@ -724,6 +724,28 @@ _v2dts = ROOT / "firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx27913
 if _v2dts.is_file() and _v2dts.read_text().count("#cooling-cells = <2>;") != 2:
     err("multi-model gate: G7615V2 DTS must set #cooling-cells on both CPUs exactly")
 
+
+# fxfall/ZWRT #660 (PR #674 + 21bb959c1d): both G7615 boards must mux
+# only PCIe PERST# pins p4-2/p4-4 via &pcie0 pinctrl; companions
+# p4-3/p4-5 stay unclaimed. Counterexamples: dropping the pinctrl-0
+# reference (pre-fix DTS) or widening pins back to the full dtsi group
+# each fail below.
+for _rel in ("firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615av5.dts",
+             "firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-zte-g7615v2.dts"):
+    _p = ROOT / _rel
+    if not _p.is_file():
+        err(f"pcie-pinctrl gate: {_rel} missing")
+        continue
+    _t = _p.read_text()
+    for _n in ('pinctrl-0 = <&pcie0_pins &pcie1_pins>;',
+               '&pcie0_pins {\n\tpins = "p4-2";',
+               '&pcie1_pins {\n\tpins = "p4-4";'):
+        if _n not in _t:
+            err(f"pcie-pinctrl gate: {_rel} lost marker {_n!r}")
+    for _b in ('pins = "p4-2", "p4-3"', 'pins = "p4-4", "p4-5"'):
+        if _b in _t:
+            err(f"pcie-pinctrl gate: {_rel} widened to full group {_b!r}")
+
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():
         err(f"missing component directory: {required} (run bootstrap-import)")
