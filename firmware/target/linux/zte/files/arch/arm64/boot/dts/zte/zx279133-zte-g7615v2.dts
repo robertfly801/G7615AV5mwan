@@ -291,6 +291,25 @@
 	pins = "p1-0", "p1-2", "p1-3", "p1-4";
 };
 
+/*
+ * Mux only the PCIe PERST# pins p4-2/p4-4 (PINMUX 0x10e20010 bits 4/6);
+ * release companions p4-3/p4-5. Without a pinctrl reference the pins stay
+ * in GPIO mode after reset (0xf5); on SK-D847N that wedges pcie1 in
+ * POLL_COMPLIANCE with no Wi-Fi (fxfall/ZWRT #660, PR #674 + 21bb959c1d).
+ * Whether this board's bootloader pre-muxes them is unmeasured. Both groups
+ * hang on &pcie0 so pinctrl muxes both PERST# pins before the first PCIe
+ * probe runs the shared SerDes init that releases both ports; do not split
+ * them per-port. No board function in this DTS uses gpio3.14/15 or
+ * gpio4.0/1, so no .strict conflict.
+ */
+&pcie0_pins {
+	pins = "p4-2";
+};
+
+&pcie1_pins {
+	pins = "p4-4";
+};
+
 &ssp0 {
 	status = "okay";
 
@@ -507,6 +526,8 @@
 };
 
 &pcie0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_pins &pcie1_pins>;
 	status = "okay";
 };
 
