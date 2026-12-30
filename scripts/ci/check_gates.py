@@ -746,6 +746,31 @@ for _rel in ("firmware/target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-z
         if _b in _t:
             err(f"pcie-pinctrl gate: {_rel} widened to full group {_b!r}")
 
+# fxfall/ZWRT #716 + vhu231/ZWRT-G7615AV5 #39-1 (2026-12-30): IPTV
+# apply/teardown must preserve non-candidate br-lan members (pon in
+# transparent-bridge passthrough), and Prism rule sanitizing must not
+# emit a DNS server tag absent from the rebuilt dns.servers.
+# Counterexamples: the pre-fix files lack every marker below.
+_iptv_ctl = ROOT / "firmware/package/zte/luci-app-zte-iptv/root/usr/sbin/zte-iptv-ctl"
+if not _iptv_ctl.is_file():
+    err("iptv-pon gate: zte-iptv-ctl missing")
+else:
+    _t = _iptv_ctl.read_text()
+    for _n in ("Preserve existing non-candidate members verbatim",
+               'seen_bases="$(add_unique_word "${seen_bases}" "${base}")"'):
+        if _n not in _t:
+            err(f"iptv-pon gate: zte-iptv-ctl lost marker {_n!r}")
+_prism_json = ROOT / "firmware/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc"
+if not _prism_json.is_file():
+    err("prism-dns-tag gate: prism-json.uc missing")
+else:
+    _t = _prism_json.read_text()
+    for _n in ("!exists(valid_dns_tags, clean.server)",
+               "clean.action == 'resolve'",
+               "clean.server = direct_dns_tag;"):
+        if _n not in _t:
+            err(f"prism-dns-tag gate: prism-json.uc lost marker {_n!r}")
+
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():
         err(f"missing component directory: {required} (run bootstrap-import)")

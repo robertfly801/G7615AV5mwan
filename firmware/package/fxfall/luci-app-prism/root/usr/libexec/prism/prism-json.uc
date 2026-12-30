@@ -1144,6 +1144,19 @@ function sanitize_rule_node(r, is_subrule, depth) {
 
 	if (!has_match)
 		return null;
+
+	// dns.servers is rebuilt above, so a user rule may reference a DNS tag
+	// that no longer exists; sing-box FATALs on it. A resolve rule naming a
+	// dead tag is dropped (remapping would silently change where it
+	// resolves); any other rule keeps its match and is remapped to the
+	// direct DNS tag. Recursion applies this to logical sub-rules too.
+	if (exists(clean, 'server') &&
+	    (type(clean.server) != 'string' || !exists(valid_dns_tags, clean.server))) {
+		if (clean.action == 'resolve')
+			return null;
+		clean.server = direct_dns_tag;
+	}
+
 	if (is_subrule)
 		return clean;
 

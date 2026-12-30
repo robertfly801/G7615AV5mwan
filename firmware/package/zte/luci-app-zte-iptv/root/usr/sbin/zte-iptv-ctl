@@ -559,7 +559,7 @@ seed_runtime_table_guard() {
 }
 
 set_bridge_ports() {
-	local sec="$1" ports_list="$2" spec_pool="${3:-}" cur_raw tok base matched new_list=""
+	local sec="$1" ports_list="$2" spec_pool="${3:-}" cur_raw tok base matched new_list="" seen_bases=""
 	cur_raw="$(get_section_ports_raw "${sec}")"
 
 	for base in ${ports_list}; do
@@ -571,7 +571,31 @@ set_bridge_ports() {
 			fi
 		done
 		[ -n "${matched}" ] || matched="${base}"
-		new_list="$(add_unique_word "${new_list}" "${matched}")"
+		case " ${seen_bases} " in
+			*" ${base} "*) ;;
+			*)
+				seen_bases="$(add_unique_word "${seen_bases}" "${base}")"
+				new_list="$(add_unique_word "${new_list}" "${matched}")"
+				;;
+		esac
+	done
+
+	# Preserve existing non-candidate members verbatim (e.g. pon in a
+	# transparent-bridge PPPoE-passthrough br-lan): ports_list only ever
+	# carries candidate LAN ports this script may pull/restore, so a
+	# whole-list replace must not delete members it does not own.
+	for tok in ${cur_raw}; do
+		base="${tok%%:*}"
+		if is_candidate_lan_port "${base}"; then
+			continue
+		fi
+		case " ${seen_bases} " in
+			*" ${base} "*) ;;
+			*)
+				seen_bases="$(add_unique_word "${seen_bases}" "${base}")"
+				new_list="$(add_unique_word "${new_list}" "${tok}")"
+				;;
+		esac
 	done
 
 	uci -q delete "network.${sec}.ports" 2>/dev/null || true
