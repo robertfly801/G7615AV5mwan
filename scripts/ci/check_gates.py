@@ -757,7 +757,7 @@ if not _iptv_ctl.is_file():
 else:
     _t = _iptv_ctl.read_text()
     for _n in ("Preserve existing non-candidate members verbatim",
-               'seen_bases="$(add_unique_word "${seen_bases}" "${base}")"'):
+               'new_list="$(add_unique_word "${new_list}" "${tok}")"'):
         if _n not in _t:
             err(f"iptv-pon gate: zte-iptv-ctl lost marker {_n!r}")
 _prism_json = ROOT / "firmware/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc"
