@@ -81,6 +81,24 @@ resolve_auto_ucast_dev() {
 	return 0
 }
 
+# fxfall/ZWRT #747: dual-VLAN lines (unicast zte_iptv_wan + multicast
+# zte_iptv_mcast on different devices) need IGMP control on the unicast
+# VLAN; following the multicast device (the old auto behaviour) never
+# joins. Single-VLAN setups return empty here, preserving the daemon
+# default (IGMP follows the multicast device, no -g passed).
+resolve_auto_igmp_dev() {
+	local mcast_dev="$1" wan_dev="" mc_dev=""
+	[ -n "$mcast_dev" ] || return 0
+	[ "$(uci -q get zte_iptv.main.enabled 2>/dev/null || echo 0)" = "1" ] || return 0
+	uci -q get network.zte_iptv_wan >/dev/null 2>&1 || return 0
+	uci -q get network.zte_iptv_mcast >/dev/null 2>&1 || return 0
+	wan_dev="$(resolve_dev_from_token zte_iptv_wan || true)"
+	mc_dev="$(resolve_dev_from_token zte_iptv_mcast || true)"
+	[ -n "$wan_dev" ] && [ -n "$mc_dev" ] || return 0
+	[ "$wan_dev" != "$mc_dev" ] && [ "$wan_dev" != "$mcast_dev" ] || return 0
+	printf '%s' "$wan_dev"
+}
+
 cleanup_legacy_nft_hook() {
 	rm -f "$LEGACY_NFT_HOOK_IN"
 	rmdir /usr/share/nftables.d/chain-prepend/input /usr/share/nftables.d/chain-prepend 2>/dev/null || true
@@ -218,7 +236,15 @@ start_service() {
 		ucast_dev="$mcast_dev"
 	fi
 
-	if [ -n "$igmp_tok" ] && [ "$igmp_tok" != "auto" ]; then
+	if [ -z "$igmp_tok" ] || [ "$igmp_tok" = "auto" ]; then
+		igmp_dev="$(resolve_auto_igmp_dev "$mcast_dev" || true)"
+		if [ -n "$igmp_dev" ] && is_public_wan_dev "$igmp_dev"; then
+			logger -t zte-iptv-msd -p daemon.warn "Refusing to bind IGMP upstream to public WAN device ($igmp_dev)"
+			igmp_dev=""
+		elif [ -n "$igmp_dev" ]; then
+			logger -t zte-iptv-msd -p daemon.notice "Dual-VLAN IPTV: IGMP control auto-bound to zte_iptv_wan ($igmp_dev); set igmp_iface=zte_iptv_mcast to override"
+		fi
+	elif [ -n "$igmp_tok" ]; then
 		case "$igmp_tok" in
 			wan|wan6)
 				logger -t zte-iptv-msd -p daemon.warn "Refusing to bind IGMP upstream to public WAN interface ($igmp_tok)"
