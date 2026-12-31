@@ -3,9 +3,16 @@
  * gate.h — physical-presence confirmation state machine.
  *
  * Pure logic, host-tested in tests/test_gate.c. The HTTP layer arms a
- * pending destructive operation; nothing executes until a recovery
- * button is held for BW_GATE_HOLD_MS within BW_GATE_WINDOW_MS, which
- * mints a one-time token bound to (owner MAC+IP, op, content CRC).
+ * pending destructive operation; the first operation executes only
+ * after a recovery button is held for BW_GATE_HOLD_MS within
+ * BW_GATE_WINDOW_MS. That physical confirmation also opens a
+ * BW_GATE_SESSION_MS session for the same owner (MAC+IP): later
+ * operations from that owner auto-confirm with a fresh one-time
+ * token bound to (owner MAC+IP, op, content CRC), so the operator
+ * presses the button once per session, not once per operation.
+ * The session is fixed-length (not extended by use), is revoked by
+ * owner cancel or repeated owner authorize failures, and never
+ * authorizes a different MAC+IP.
  * IP alone is spoofable on a LAN (replies are addressed by MAC), so
  * the Ethernet source MAC is part of the owner identity; MAC spoofing
  * / CAM hijack and plaintext-HTTP sniffing remain residual risks
@@ -25,6 +32,7 @@
 #define BW_GATE_WINDOW_MS	30000ULL	/* arm -> confirm */
 #define BW_GATE_CONFIRM_MS	30000ULL	/* confirm -> execute */
 #define BW_GATE_HOLD_MS		1000ULL		/* button hold to confirm */
+#define BW_GATE_SESSION_MS	600000ULL	/* session after one confirm */
 
 enum bw_gate_op {
 	BW_OP_NONE = 0,
@@ -57,6 +65,9 @@ struct bw_gate {
 	uint32_t token;		/* valid only in CONFIRMED */
 	uint32_t counter;	/* token derivation counter */
 	uint64_t btn_since_ms;	/* button held since, 0 = not held */
+	uint32_t session_owner_ip;	/* session owner, 0 = no session */
+	uint8_t session_owner_mac[6];
+	uint64_t session_until_ms;	/* session expiry, 0 = none */
 };
 
 static inline void bw_gate_init(struct bw_gate *g)
@@ -69,13 +80,62 @@ static inline void bw_gate_init(struct bw_gate *g)
 	g->op = BW_OP_NONE;
 }
 
-/* Reset to IDLE preserving the token-derivation counter, so token
- * values cannot repeat across expiry/cancel/authorize cycles. */
+/* Reset the pending operation to IDLE, preserving the
+ * token-derivation counter (token values cannot repeat across
+ * expiry/cancel/authorize cycles) and any live session. Session
+ * revocation is explicit: owner cancel or auth-fail void. */
 static inline void bw_gate_reset(struct bw_gate *g)
 {
 	uint32_t counter = g->counter;
+	uint32_t sip = g->session_owner_ip;
+	uint8_t smac[6];
+	uint64_t suntil = g->session_until_ms;
+	int i;
+	for (i = 0; i < 6; i++)
+		smac[i] = g->session_owner_mac[i];
 	bw_gate_init(g);
 	g->counter = counter;
+	g->session_owner_ip = sip;
+	for (i = 0; i < 6; i++)
+		g->session_owner_mac[i] = smac[i];
+	g->session_until_ms = suntil;
+}
+
+static inline void bw_gate_session_clear(struct bw_gate *g)
+{
+	int i;
+	g->session_owner_ip = 0;
+	for (i = 0; i < 6; i++)
+		g->session_owner_mac[i] = 0;
+	g->session_until_ms = 0;
+}
+
+static inline int bw_gate_session_match(const struct bw_gate *g,
+					uint32_t owner_ip,
+					const uint8_t owner_mac[6])
+{
+	int i;
+	if (g->session_until_ms == 0U || owner_mac == NULL ||
+	    g->session_owner_ip != owner_ip)
+		return 0;
+	for (i = 0; i < 6; i++) {
+		if (g->session_owner_mac[i] != owner_mac[i])
+			return 0;
+	}
+	return 1;
+}
+
+/* Remaining session time for this owner, 0 when none/expired/other. */
+static inline uint64_t bw_gate_session_remaining_ms(struct bw_gate *g,
+						    uint64_t now_ms,
+						    uint32_t owner_ip,
+						    const uint8_t owner_mac[6])
+{
+	if (g->session_until_ms != 0U && now_ms >= g->session_until_ms)
+		bw_gate_session_clear(g);
+	if (!bw_gate_session_match(g, owner_ip, owner_mac))
+		return 0;
+	return g->session_until_ms - now_ms;
 }
 
 static inline int bw_gate_owner_match(const struct bw_gate *g,
@@ -94,6 +154,8 @@ static inline int bw_gate_owner_match(const struct bw_gate *g,
 
 static inline void bw_gate_expire(struct bw_gate *g, uint64_t now_ms)
 {
+	if (g->session_until_ms != 0U && now_ms >= g->session_until_ms)
+		bw_gate_session_clear(g);
 	if (g->state == BW_GATE_ARMED &&
 	    now_ms - g->armed_ms > BW_GATE_WINDOW_MS)
 		bw_gate_reset(g);
@@ -102,8 +164,13 @@ static inline void bw_gate_expire(struct bw_gate *g, uint64_t now_ms)
 		bw_gate_reset(g);
 }
 
+static inline uint32_t bw_gate_derive_token(struct bw_gate *g,
+					    uint64_t now_ms);
+
 /*
- * Arm a pending operation. Returns 0 on success. Returns -1 if another
+ * Arm a pending operation. With a live session for this owner the
+ * operation is confirmed immediately (fresh token, same bindings);
+ * otherwise it waits for the physical button. Returns 0 on success. Returns -1 if another
  * owner already has a pending/confirmed operation (no preemption);
  * the same owner may re-arm, replacing its own pending operation and
  * invalidating any previous token.
@@ -121,7 +188,6 @@ static inline int bw_gate_arm(struct bw_gate *g, uint64_t now_ms,
 	    !bw_gate_owner_match(g, owner_ip, owner_mac))
 		return -1;
 	bw_gate_reset(g);
-	g->state = BW_GATE_ARMED;
 	g->op = op;
 	g->mtd_idx = mtd_idx;
 	g->content_len = content_len;
@@ -130,6 +196,13 @@ static inline int bw_gate_arm(struct bw_gate *g, uint64_t now_ms,
 	for (i = 0; i < 6U; i++)
 		g->owner_mac[i] = owner_mac[i];
 	g->armed_ms = now_ms;
+	if (bw_gate_session_match(g, owner_ip, owner_mac)) {
+		g->state = BW_GATE_CONFIRMED;
+		g->confirmed_ms = now_ms;
+		g->token = bw_gate_derive_token(g, now_ms);
+	} else {
+		g->state = BW_GATE_ARMED;
+	}
 	return 0;
 }
 
@@ -173,9 +246,14 @@ static inline int bw_gate_poll_button(struct bw_gate *g, uint64_t now_ms,
 		return 0;
 	}
 	if (now_ms - g->btn_since_ms >= BW_GATE_HOLD_MS) {
+		int i;
 		g->state = BW_GATE_CONFIRMED;
 		g->confirmed_ms = now_ms;
 		g->token = bw_gate_derive_token(g, now_ms);
+		g->session_owner_ip = g->owner_ip;
+		for (i = 0; i < 6; i++)
+			g->session_owner_mac[i] = g->owner_mac[i];
+		g->session_until_ms = now_ms + BW_GATE_SESSION_MS;
 		g->btn_since_ms = 0;
 		return 1;
 	}
@@ -203,11 +281,14 @@ static inline int bw_gate_authorize(struct bw_gate *g, uint64_t now_ms,
 	if (token == 0U || token != g->token ||
 	    !bw_gate_owner_match(g, owner_ip, owner_mac) ||
 	    (g->content_len != 0U && content_crc_now != g->content_crc)) {
-		/* Token guessing / owner spoofing voids the pending
+		/* Token guessing by the owner voids the pending
 		 * operation after a few failures; the owner must
 		 * re-arm and press the button again. */
-		if (++g->auth_fails >= 5U)
+		if (bw_gate_owner_match(g, owner_ip, owner_mac) &&
+		    ++g->auth_fails >= 5U) {
 			bw_gate_reset(g);
+			bw_gate_session_clear(g);
+		}
 		return -1;
 	}
 	if (op_out)
@@ -241,12 +322,25 @@ static inline enum bw_gate_state bw_gate_status(struct bw_gate *g,
 	return g->state;
 }
 
-static inline void bw_gate_cancel(struct bw_gate *g, uint32_t owner_ip,
-				  const uint8_t owner_mac[6])
+/* Owner cancel drops the pending operation and revokes the
+ * session; a foreign cancel changes nothing. Returns a mask of
+ * what actually happened (1 = pending cancelled, 2 = session
+ * revoked) so callers never claim a revocation that did not
+ * occur (e.g. the owner changed IP since confirming). */
+static inline int bw_gate_cancel(struct bw_gate *g, uint32_t owner_ip,
+				 const uint8_t owner_mac[6])
 {
+	int did = 0;
 	if (g->state != BW_GATE_IDLE &&
-	    bw_gate_owner_match(g, owner_ip, owner_mac))
+	    bw_gate_owner_match(g, owner_ip, owner_mac)) {
 		bw_gate_reset(g);
+		did |= 1;
+	}
+	if (bw_gate_session_match(g, owner_ip, owner_mac)) {
+		bw_gate_session_clear(g);
+		did |= 2;
+	}
+	return did;
 }
 
 #endif /* BOOTWEB_GATE_H */

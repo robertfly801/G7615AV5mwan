@@ -74,6 +74,34 @@ IoT、诱导浏览器发跨站请求的恶意站点。攻击者无物理按键�
      与 pending 内容 CRC，执行前复核缓冲 CRC 未被后续上传改动；
      authorize 连续失败 5 次作废 pending，令牌派生计数跨过期保留。
 - 令牌不出现在未确认的页面/响应中；页面 confirm() 不构成门控。
+- 会话授权（2026-12-31 实机反馈：每操作重复按键、完成无明确
+  提示）：首次物理确认同时开启 10 分钟固定时长会话（不因使用
+  延长），绑定确认方 MAC+IP；会话内同 owner 的后续操作自动
+  确认，仍逐 op 发放单次令牌并绑定 op/上传 CRC，异 MAC+IP
+  不沾。页面蓝条明示授权剩余时间，每操作有成功/失败大横幅；
+  owner cancel 或 owner 连续 5 次 authorize 失败撤销会话，
+  异 owner 失败不计数（防 LAN 远程杀会话）。到期前已确认的
+  操作可在其 30 秒确认窗内执行（宽限语义，测试钉住）。
+  扩大面如实记录：10 分钟内持有同 MAC+IP 者（含 MAC 伪造/
+  CAM 劫持、同一电脑其他进程/用户、页面关闭后会话仍存活）
+  可无按键执行全部操作（含 backup 身份分区、boot_oem/
+  restore_oem、update_bootweb），且不再有机主按键前核对
+  pending 的机会。取舍理由：恢复台为网线直连短时窗口，
+  一次确认证明本人在场；逐 op 重复按键实测导致误判与误触。
+- 操作进度与结果恢复（2026-12-31 实机反馈：刷机 execute 连接
+  中断后页面停在「请求失败」、无从判断刷完没有）：服务端保存
+  最近操作状态（idle/running/done/failed、阶段、百分比、结果
+  消息、序号），GET /api/op_status 只读返回。rebuild/flash/
+  restore/自更新循环经 bw_progress_report 上报写入+回读校验
+  进度并节流泵送网络，页面轮询显示实时进度；运行中除
+  op_status/gate_status 外一律 409，防重复点击与嵌套执行。
+  execute 连接中断后页面自动轮询 op_status 恢复结果，刷新
+  页面亦显示最近结果；上传进度由 XHR 显示。
+  op_status 未授权可读（op/阶段/百分比/结果 msg/seq，无令牌/
+  身份/内容），与 gate_status 暴露面一致，残余记录。运行中
+  GET / 仍可达以便刷新恢复，/api/info 仍拒绝。执行连接槽位
+  全程保留（RST 只标记 dead、淘汰跳过），已准入上传 body 在
+  运行中丢弃不写共享缓冲，execute 预检上传所有者。
 - 同一时刻至多一个 pending、一个上传所有者；新 ARM 覆盖旧 pending
   须同发起方（MAC+IP），否则拒绝。无认证 arm 本身可被 LAN 主机
   反复占用造成 DoS（每 30 秒过期），本质不可根除，记录残余；
@@ -82,6 +110,19 @@ IoT、诱导浏览器发跨站请求的恶意站点。攻击者无物理按键�
   校验。OEM 授权/reboot 后设 15 秒硬重启期限（不依赖 FIN），
   期限内拒绝新 arm；rebuild/flash/restore 开始前先撤销 OEM env
   选择器（revoke_oem_selector），撤销失败中止操作。
+- OEM 单次进入回不去恢复台（2026-12-31 AV5 实机：进原厂后
+  Telnet reboot 仍回原厂，按住 Reset 上电 SoC 不启动、松开
+  才亮）：设计上 boot_oem 执行时已把 flash env 恢复安全
+  fallback 并清 OEM_ONCE，下次启动无 FIT 应停 Web；实测回
+  OEM 说明引导链已被改。最可能根源是 OEM/zxboot 运行时
+  改写 env bootcmd，把 BootWeb 移出链（状态清除/选择器
+  恢复失败按代码应停 Web，可排除）；未取证前不宣称已证，
+  下次实机在 OEM Telnet 读 env bootcmd/bootcmd_fallback
+  原文与 ctl status 定版。修法分层：页面已明示警告且刷机
+  流程不用 OEM 进入做验收；恢复路径为 Telnet 重跑安装器；
+  若证实 OEM 改 env，BootWeb 在链外无法自愈，须靠安装器/
+  ctl 检测或移除 OEM 单次进入入口。按住 Reset 上电是 SoC
+  复位保持，不是可用拦截手段。
 
 ## 上传与 HTTP 解析（bootweb/http_parse.h 纯函数）
 

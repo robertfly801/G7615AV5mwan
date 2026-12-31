@@ -353,6 +353,89 @@ static uint64_t g_reboot_deadline_ms; /* force reboot by then, FIN or not */
 static struct bw_gate g_gate;
 static int g_upload_owner = -1;
 
+static void tcp_pump_tx(struct tcp_conn *c);
+static int conn_idx(struct tcp_conn *c);
+
+/* Last-operation status, kept server-side so the page can poll
+ * /api/op_status during a long synchronous execute (progress
+ * callbacks pump the network) and recover the final result after
+ * the execute connection drops or the page is refreshed. State:
+ * 0 idle (never ran), 1 running, 2 done, 3 failed. */
+static struct {
+	int state;
+	int op;
+	uint32_t percent;
+	uint32_t seq;
+	char phase[64];
+	char msg[256];
+} g_op_status;
+static uint64_t g_progress_last_pump_ms;
+static int g_exec_conn = -1;	/* conn executing an operation */
+static int g_exec_dead;		/* execute conn RST/closed mid-op */
+
+static const char *op_name(int op)
+{
+	switch (op) {
+	case BW_OP_REBUILD: return "重建 UBI";
+	case BW_OP_FLASH: return "刷机";
+	case BW_OP_UPDATE_BOOTWEB: return "BootWeb 自更新";
+	case BW_OP_RESTORE: return "还原分区";
+	case BW_OP_BOOT_OEM: return "进入原厂";
+	case BW_OP_RESTORE_OEM: return "卸载 BootWeb";
+	case BW_OP_BACKUP: return "备份下载";
+	default: return "操作";
+	}
+}
+
+static void op_status_begin(int op)
+{
+	g_op_status.state = 1;
+	g_op_status.op = op;
+	g_op_status.percent = 0;
+	g_op_status.seq++;
+	bw_strlcpy(g_op_status.phase, "正在执行", sizeof(g_op_status.phase));
+	g_op_status.msg[0] = '\0';
+	g_progress_last_pump_ms = 0;
+}
+
+static void op_status_finish(int ok, const char *msg)
+{
+	g_op_status.state = ok ? 2 : 3;
+	g_op_status.percent = ok ? 100U : g_op_status.percent;
+	bw_strlcpy(g_op_status.phase, ok ? "完成" : "失败",
+		   sizeof(g_op_status.phase));
+	bw_strlcpy(g_op_status.msg, msg ? msg : "",
+		   sizeof(g_op_status.msg));
+}
+
+/* Progress sink called from flash/rebuild loops. Updates the
+ * status and, throttled, pumps RX/TX so /api/op_status polls are
+ * answered while the synchronous operation runs. Dispatch during
+ * a running operation is restricted to read-only status routes
+ * (see dispatch_http_request), so this cannot nest an execute. */
+void bw_progress_report(const char *phase, uint32_t done, uint32_t total)
+{
+	uint64_t now;
+	int i;
+	if (g_op_status.state != 1)
+		return;
+	bw_strlcpy(g_op_status.phase, phase, sizeof(g_op_status.phase));
+	if (total != 0U) {
+		uint32_t pct = (uint32_t)(((uint64_t)done * 100ULL) / total);
+		g_op_status.percent = pct > 100U ? 100U : pct;
+	}
+	now = get_time_ms();
+	if (now - g_progress_last_pump_ms < 150ULL)
+		return;
+	g_progress_last_pump_ms = now;
+	bw_eth_poll();
+	bw_eth_tx_reclaim();
+	for (i = 0; i < TCP_SLOTS; i++) {
+		if (g_conns[i].state != TS_FREE && g_conns[i].resp_active)
+			tcp_pump_tx(&g_conns[i]);
+	}
+}
+
 /* 128 KiB cache for streaming MTD backups (mtd0..mtd10).
  * Only one backup stream may be active; enforced at execute. */
 #define MAX_MTD_PARTS		11U	/* both board tables: 11 entries */
@@ -557,6 +640,11 @@ static void tcp_pump_tx(struct tcp_conn *c)
 							 * client sees incomplete body. */
 							bprintf("[BootWeb] backup read error, aborting download\n");
 							c->resp_active = 0;
+							if (g_op_status.state == 1 &&
+							    g_op_status.op == BW_OP_BACKUP)
+								op_status_finish(0, "备份下载中断：分区读取错误");
+							if (g_exec_conn == conn_idx(c))
+								g_exec_conn = -1;
 							tcp_send_seg(c, TCP_RST_F | TCP_ACK_F,
 								     c->snd_nxt, NULL, 0);
 							c->state = TS_FREE;
@@ -657,8 +745,17 @@ static void resp_json_msg(struct tcp_conn *c, int code, int ok, const char *msg)
 
 static void resp_pending(struct tcp_conn *c)
 {
+	uint64_t remain = bw_gate_session_remaining_ms(
+		&g_gate, get_time_ms(), c->remote_ip, c->remote_mac);
+	int auto_confirmed = remain != 0;
 	bsnprintf(c->json, sizeof(c->json),
-		  "{\"ok\":true,\"pending\":true,\"msg\":\"已登记待确认操作：请在 30 秒内按住设备恢复按键（Reset）1 秒完成物理确认，然后页面将自动执行\"}");
+		  "{\"ok\":true,\"pending\":true,\"auto_confirmed\":%s,"
+		  "\"session_remaining_s\":%u,\"op_seq\":%u,\"msg\":\"%s\"}",
+		  auto_confirmed ? "true" : "false",
+		  (unsigned)(remain / 1000ULL), g_op_status.seq,
+		  auto_confirmed ?
+		  "会话已授权，本次操作自动确认，无需再按 Reset" :
+		  "已登记待确认操作：请在 30 秒内按住设备恢复按键（Reset）1 秒完成物理确认（确认后 10 分钟内本机操作免重复按键），然后页面将自动执行");
 	start_http_resp(c, 202, "application/json", NULL,
 			(const uint8_t *)c->json, (uint32_t)bw_strlen(c->json), -1);
 }
@@ -704,6 +801,10 @@ static void execute_op(struct tcp_conn *c, enum bw_gate_op op,
 {
 	int rc = -1;
 	c->msg[0] = '\0';
+	op_status_begin((int)op);
+	g_exec_conn = conn_idx(c);
+	g_exec_dead = 0;
+	bw_progress_report("正在执行，请勿断电", 0, 0);
 
 	switch (op) {
 	case BW_OP_REBUILD:
@@ -744,9 +845,12 @@ static void execute_op(struct tcp_conn *c, enum bw_gate_op op,
 		const struct mtd_info_entry *tbl = get_mtd_table(&cnt);
 		bsz = prepare_mtd_backup_map((int)mtd_idx);
 		if (bsz == 0U || mtd_idx >= cnt) {
+			op_status_finish(0, "无效的备份分区");
+			g_exec_conn = -1;
 			resp_json_msg(c, 400, 0, "无效的备份分区");
 			return;
 		}
+		bw_progress_report("备份下载进行中", 0, 0);
 		bsnprintf(c->hdr_extra, sizeof(c->hdr_extra),
 			  "Content-Disposition: attachment; filename=\"mtd%u_%s.bin\"\r\n"
 			  "X-BootWeb-Board: %s\r\n",
@@ -756,6 +860,8 @@ static void execute_op(struct tcp_conn *c, enum bw_gate_op op,
 		return;
 	}
 	default:
+		op_status_finish(0, "未知操作");
+		g_exec_conn = -1;
 		resp_json_msg(c, 400, 0, "未知操作");
 		return;
 	}
@@ -765,6 +871,23 @@ static void execute_op(struct tcp_conn *c, enum bw_gate_op op,
 	if (c->msg[0] == '\0')
 		bsnprintf(c->msg, sizeof(c->msg), "%s",
 			  rc == 0 ? "操作完成" : "操作失败");
+	op_status_finish(rc == 0, c->msg);
+	if (g_exec_dead) {
+		/* Client vanished mid-operation: result stays in
+		 * op_status for the next page load; do not write a
+		 * response into the reserved slot. */
+		if (c->pending_reboot && !g_reboot_requested) {
+			g_reboot_requested = 1;
+			g_reboot_at_ms = get_time_ms() + 150ULL;
+		}
+		g_exec_conn = -1;
+		g_exec_dead = 0;
+		c->state = TS_FREE;
+		c->resp_active = 0;
+		c->resp_bkp_mtd = -1;
+		return;
+	}
+	g_exec_conn = -1;
 	resp_json_msg(c, 200, rc == 0, c->msg);
 }
 
@@ -781,6 +904,51 @@ static void dispatch_http_request(struct tcp_conn *c)
 	    (c->rx_body_got != c->rx_content_len ||
 	     g_upload_owner != conn_idx(c))) {
 		resp_json_msg(c, 409, 0, "上传状态异常，已拒绝执行");
+		return;
+	}
+
+	/* While an operation runs (progress callbacks pump the
+	 * network from inside execute), only read-only status routes
+	 * are served; everything else is refused so a second click,
+	 * upload or reboot cannot nest inside the running operation. */
+	if (g_op_status.state == 1 &&
+	    !(is_get && (bw_http_path_is(path, "/api/op_status") ||
+			 bw_http_path_is(path, "/api/gate_status") ||
+			 (bw_http_path_is(path, "/") && path[1] == '\0')))) {
+		resp_json_msg(c, 409, 0,
+			      "操作正在进行中，请等待完成，不要重复点击或断电");
+		return;
+	}
+
+	if (is_get && bw_http_path_is(path, "/api/op_status")) {
+		char esc_msg[512];
+		uint32_t pos = 0;
+		const char *s;
+		for (s = g_op_status.msg; *s && pos + 8U < sizeof(esc_msg); s++) {
+			if (*s == '"' || *s == '\\') {
+				esc_msg[pos++] = '\\';
+				esc_msg[pos++] = *s;
+			} else if ((uint8_t)*s < 0x20U) {
+				pos += (uint32_t)bsnprintf(esc_msg + pos,
+					sizeof(esc_msg) - pos, "\\u%04x", (uint8_t)*s);
+			} else {
+				esc_msg[pos++] = *s;
+			}
+		}
+		esc_msg[pos] = '\0';
+		bsnprintf(c->json, sizeof(c->json),
+			  "{\"ok\":true,\"state\":\"%s\",\"op\":%d,"
+			  "\"op_name\":\"%s\",\"phase\":\"%s\","
+			  "\"percent\":%u,\"seq\":%u,\"msg\":\"%s\"}",
+			  g_op_status.state == 1 ? "running" :
+			  g_op_status.state == 2 ? "done" :
+			  g_op_status.state == 3 ? "failed" : "idle",
+			  g_op_status.op, op_name(g_op_status.op),
+			  g_op_status.phase, g_op_status.percent,
+			  g_op_status.seq, esc_msg);
+		start_http_resp(c, 200, "application/json", NULL,
+				(const uint8_t *)c->json,
+				(uint32_t)bw_strlen(c->json), -1);
 		return;
 	}
 
@@ -843,16 +1011,29 @@ static void dispatch_http_request(struct tcp_conn *c)
 		uint32_t token = 0;
 		enum bw_gate_state st = bw_gate_status(&g_gate, get_time_ms(),
 						       c->remote_ip, c->remote_mac, &op, &token);
-		if (st == BW_GATE_CONFIRMED && token != 0U) {
-			/* Token only ever to the arming owner (MAC+IP). */
-			bsnprintf(c->json, sizeof(c->json),
-				  "{\"ok\":true,\"state\":\"confirmed\",\"op\":%d,\"token\":\"%08x\"}",
-				  (int)op, token);
-		} else {
-			bsnprintf(c->json, sizeof(c->json),
-				  "{\"ok\":true,\"state\":\"%s\",\"op\":%d,\"token\":null}",
-				  st == BW_GATE_ARMED ? "armed" :
-				  st == BW_GATE_CONFIRMED ? "confirmed" : "idle", (int)op);
+		{
+			uint64_t remain = bw_gate_session_remaining_ms(
+				&g_gate, get_time_ms(), c->remote_ip,
+				c->remote_mac);
+			if (st == BW_GATE_CONFIRMED && token != 0U) {
+				/* Token only ever to the arming owner (MAC+IP). */
+				bsnprintf(c->json, sizeof(c->json),
+					  "{\"ok\":true,\"state\":\"confirmed\",\"op\":%d,"
+					  "\"token\":\"%08x\",\"session_authorized\":%s,"
+					  "\"session_remaining_s\":%u}",
+					  (int)op, token,
+					  remain != 0 ? "true" : "false",
+					  (unsigned)(remain / 1000ULL));
+			} else {
+				bsnprintf(c->json, sizeof(c->json),
+					  "{\"ok\":true,\"state\":\"%s\",\"op\":%d,"
+					  "\"token\":null,\"session_authorized\":%s,"
+					  "\"session_remaining_s\":%u}",
+					  st == BW_GATE_ARMED ? "armed" :
+					  st == BW_GATE_CONFIRMED ? "confirmed" : "idle",
+					  (int)op, remain != 0 ? "true" : "false",
+					  (unsigned)(remain / 1000ULL));
+			}
 		}
 		start_http_resp(c, 200, "application/json", NULL,
 				(const uint8_t *)c->json,
@@ -886,8 +1067,15 @@ static void dispatch_http_request(struct tcp_conn *c)
 	}
 
 	if (bw_http_path_is(path, "/api/cancel")) {
-		bw_gate_cancel(&g_gate, c->remote_ip, c->remote_mac);
-		resp_json_msg(c, 200, 1, "已取消待确认操作");
+		{
+			int did = bw_gate_cancel(&g_gate, c->remote_ip,
+						 c->remote_mac);
+			resp_json_msg(c, 200, 1,
+				did == 3 ? "已取消待确认操作，并撤销会话授权：下次操作需重新按住 Reset 确认" :
+				did == 2 ? "已撤销会话授权：下次操作需重新按住 Reset 确认" :
+				did == 1 ? "已取消待确认操作" :
+				"没有可取消的操作，本次未做任何更改（如已换 IP，原会话仍按原地址计时过期）");
+		}
 		return;
 	}
 
@@ -909,6 +1097,10 @@ static void dispatch_http_request(struct tcp_conn *c)
 		}
 		if (backup_stream_active()) {
 			resp_json_msg(c, 409, 0, "备份下载进行中，请等待完成后再执行（确认令牌仍有效）");
+			return;
+		}
+		if (g_upload_owner != -1) {
+			resp_json_msg(c, 409, 0, "有上传正在进行中，请等待完成后再执行（确认令牌仍有效）");
 			return;
 		}
 		if (op == BW_OP_BACKUP &&
@@ -1076,6 +1268,12 @@ static void parse_http_headers(struct tcp_conn *c)
 		return;
 	}
 
+	if (g_op_status.state == 1) {
+		resp_json_msg(c, 409, 0,
+			      "操作正在进行中，请等待完成，不要重复点击或断电");
+		return;
+	}
+
 	/* Upload route admission. */
 	if (!c->req.has_content_len || c->req.content_len == 0U) {
 		resp_json_msg(c, 400, 0, "上传缺少 Content-Length 或大小为 0");
@@ -1129,13 +1327,38 @@ static void parse_http_headers(struct tcp_conn *c)
 	}
 }
 
-static void conn_close(struct tcp_conn *c)
+/* backup_ok: 1 when a backup stream closed after full delivery
+ * (FIN ack), 0 for RST/timeout/abort. The executing connection's
+ * slot is reserved for the whole operation: RST/FIN only marks it
+ * dead, eviction skips it, so execute_op never writes into a
+ * recycled slot. */
+static void conn_close_ex(struct tcp_conn *c, int backup_ok)
 {
 	if (g_upload_owner == conn_idx(c))
 		g_upload_owner = -1;
+	if (g_exec_conn == conn_idx(c)) {
+		if (g_op_status.state == 1 &&
+		    g_op_status.op == BW_OP_BACKUP) {
+			op_status_finish(backup_ok,
+				backup_ok ? "备份下载完成" :
+					    "备份下载中断");
+			g_exec_conn = -1;
+		} else if (g_op_status.state == 1) {
+			g_exec_dead = 1;
+			c->resp_active = 0;
+			return;
+		} else {
+			g_exec_conn = -1;
+		}
+	}
 	c->state = TS_FREE;
 	c->resp_active = 0;
 	c->resp_bkp_mtd = -1;
+}
+
+static void conn_close(struct tcp_conn *c)
+{
+	conn_close_ex(c, 0);
 }
 
 static void handle_tcp(int port, const uint8_t *eth_src, uint32_t src_ip,
@@ -1210,7 +1433,7 @@ static void handle_tcp(int port, const uint8_t *eth_src, uint32_t src_ip,
 				}
 				/* Protected: receiving upload, streaming
 				 * backup, or sending a response. */
-				if (g_upload_owner == i ||
+				if (g_upload_owner == i || g_exec_conn == i ||
 				    (g_conns[i].resp_active &&
 				     g_conns[i].resp_bkp_mtd >= 0))
 					continue;
@@ -1278,7 +1501,7 @@ static void handle_tcp(int port, const uint8_t *eth_src, uint32_t src_ip,
 					g_reboot_requested = 1;
 					g_reboot_at_ms = now + 150ULL;
 				}
-				conn_close(c);
+				conn_close_ex(c, 1);
 				return;
 			}
 		}
@@ -1317,8 +1540,9 @@ static void handle_tcp(int port, const uint8_t *eth_src, uint32_t src_ip,
 						uint32_t bcp = dlen - skip;
 						if (bcp > rem)
 							bcp = rem;
-						bw_memcpy((void *)(UPLOAD_BUF_ADDR + c->rx_body_got),
-							  payload + skip, bcp);
+						if (g_op_status.state != 1)
+							bw_memcpy((void *)(UPLOAD_BUF_ADDR + c->rx_body_got),
+								  payload + skip, bcp);
 						c->rx_body_got += bcp;
 					}
 					if (c->rx_body_got >= c->rx_content_len) {
@@ -1332,7 +1556,8 @@ static void handle_tcp(int port, const uint8_t *eth_src, uint32_t src_ip,
 			} else if (c->rx_is_upload && c->rx_body_got < c->rx_content_len) {
 				uint32_t rem = c->rx_content_len - c->rx_body_got;
 				uint32_t cp = (dlen > rem) ? rem : dlen;
-				bw_memcpy((void *)(UPLOAD_BUF_ADDR + c->rx_body_got), payload, cp);
+				if (g_op_status.state != 1)
+					bw_memcpy((void *)(UPLOAD_BUF_ADDR + c->rx_body_got), payload, cp);
 				c->rx_body_got += cp;
 				tcp_send_seg(c, TCP_ACK_F, c->snd_nxt, NULL, 0);
 				if (c->rx_body_got >= c->rx_content_len) {
@@ -1366,7 +1591,11 @@ static void handle_tcp(int port, const uint8_t *eth_src, uint32_t src_ip,
 		}
 		tcp_send_seg(c, TCP_ACK_F, c->snd_nxt, NULL, 0);
 		if (c->state == TS_FIN_WAIT) {
-			conn_close(c);
+			/* Backup counts complete only when every byte
+			 * (and our FIN) was ACKed; a peer FIN before
+			 * full ACK is an aborted download. */
+			conn_close_ex(c, c->snd_una ==
+				c->iss + 1U + c->resp_total_len + 1U);
 			return;
 		}
 	}

@@ -46,7 +46,7 @@ env/ZXBW fail-closed、ECC 不可纠传播。设计与剩余风险见 DESIGN.md�
     tests/run_tests.sh            # 含 generic 候选实物 FDT/sysupgrade 断言
     python3 tools/check_artifact.py --self-test   # 门禁反例（含空桩形态）
 
-主机测试计数口径：AV5 轮 test_http_parse 30、test_gate 37、
+主机测试计数口径：AV5 轮 test_http_parse 30、test_gate 78、
 test_eth_hook 55、test_image_check 25、test_fdt_patch 22；V2 合成轮
 test_fdt_patch 13、test_image_check 20（216→184 变换、错机型源尺寸
 与 CONTROL 互拒）。artifact 门禁 self-test 20 例，含双向错变体、

@@ -1002,6 +1002,8 @@ int ubi_rebuild_partition(char *msg_buf, size_t msg_sz)
 			return -1;
 		}
 		formatted++;
+		bw_progress_report("重建 UBI：擦除并格式化", i + 1U,
+				   UBI_PART_NR_BLKS);
 		if ((formatted % 32U) == 0U)
 			led_set(GPIO_LED_WAN, (formatted >> 5) & 1U);
 		if ((formatted % 128U) == 0U || i + 1U == UBI_PART_NR_BLKS)
@@ -1105,6 +1107,10 @@ static int flash_raw_ubi_to_part(const uint8_t *ubi, size_t ubi_len,
 		for (i = 0; i < UBI_PART_NR_BLKS; i++) {
 			uint32_t blk = UBI_PART_START_BLK + i;
 			uint64_t ec = old_ec[i];
+			bw_progress_report(wrote_peb < need_pebs ?
+				"刷机：写入并逐块回读校验" :
+				"刷机：清理尾部块", i + 1U,
+				UBI_PART_NR_BLKS);
 
 			if (is_part_block_bad(i))
 				continue;
@@ -1163,6 +1169,8 @@ static int flash_raw_ubi_to_part(const uint8_t *ubi, size_t ubi_len,
 					continue;	/* retry same logical PEB */
 				}
 				wrote_peb++;
+				bw_progress_report("刷机：写入并逐块回读校验",
+						   wrote_peb, need_pebs);
 				if ((wrote_peb % 16U) == 0 || wrote_peb == need_pebs)
 					bprintf("[BootWeb] Flash progress: %u / %u PEBs\n",
 						wrote_peb, need_pebs);
@@ -1246,6 +1254,7 @@ int mtd8_flash_image(const uint8_t *img, size_t img_len, char *msg_buf, size_t m
 	if (img_len >= 1024 && bw_memcmp(img + 257, "ustar", 5) == 0) {
 		uint8_t *synth = (uint8_t *)SYNTH_UBI_ADDR;
 		size_t synth_len = 0;
+		bw_progress_report("刷机：校验并组装固件镜像", 0, 0);
 		if (build_ubi_from_sysupgrade(img, img_len, synth, &synth_len,
 					      msg_buf, msg_sz) != 0)
 			return -1;
@@ -1383,6 +1392,8 @@ int bootweb_self_update(const uint8_t *img, size_t img_len, char *msg_buf, size_
 			}
 			off += take;
 		}
+		bw_progress_report("BootWeb 自更新：写入并校验", b + 1U,
+				   need_blks);
 	}
 
 	if (uboot_env_ensure_order() < 0) {
@@ -1804,6 +1815,8 @@ static int write_verified_good_blocks(uint32_t start_blk, uint32_t nr_blks,
 		}
 
 		good_done++;
+		bw_progress_report("还原分区：写入并回读校验", good_done,
+				   nr_blks);
 		if ((good_done & 15U) == 0U)
 			led_set(GPIO_LED_WAN, (int)((good_done >> 4) & 1U));
 		if ((good_done & 63U) == 0U)

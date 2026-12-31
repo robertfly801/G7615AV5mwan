@@ -268,6 +268,11 @@ void zxbw_get_identity(uint8_t mac[6], char sn[32]);
 void ubi_invalidate_cache(void);
 void ubi_get_status(int *ubi_ready, int *fw_ok, uint32_t *bad_cnt,
 		    uint32_t *kernel_bytes, uint32_t *avg_ec);
+/* Progress sink (eth_httpd): updates /api/op_status and pumps
+ * the network so the page sees live write/verify progress and
+ * can recover the result after a dropped execute connection. */
+void bw_progress_report(const char *phase, uint32_t done,
+			uint32_t total);
 int ubi_rebuild_partition(char *msg_buf, size_t msg_sz);
 int mtd8_check_ubi(uint32_t *bad_cnt, uint32_t *kernel_bytes, uint32_t *avg_ec);
 int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size);
