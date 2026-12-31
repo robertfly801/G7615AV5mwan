@@ -786,6 +786,8 @@ _p1p5_checks = (
       # site (run_live_* then ensure_*) individually.
       '\n\t\twarn_bosa_calibration_skipped "$auto_cal"\n\t\treturn 0\n\tfi\n\tif ! cal_err=',
       '\n\t\twarn_bosa_calibration_skipped "$auto_cal"\n\t\treturn 0\n\tfi\n\n\tif [ ! -s "$CALIB_STATE" ]'), ()),
+    ("firmware/package/zte/zte-pon-tools/src/epon_oam.c",
+     ("(ctx->oam_churning_cnt % 256U) == 0U",), ()),
 )
 for _rel, _needles, _banned in _p1p5_checks:
     _p = ROOT / _rel
