@@ -771,6 +771,35 @@ else:
         if _n not in _t:
             err(f"prism-dns-tag gate: prism-json.uc lost marker {_n!r}")
 
+# Upstream patrol 2026-12-31 P1-P5 (fxfall/ZWRT #821/#777/#789/#747/#732):
+# Prism .lan policy + follow-policy, sing-box PTR direct rule, BOSA
+# calibration skip warning, dual-VLAN IGMP auto binding, churning log
+# throttle. Counterexamples: the pre-fix files lack every marker below;
+# each marker sits inside the construct it guards.
+_p1p5_checks = (
+    ("firmware/package/zte/zte-pon-tools/files/zte-pond.init",
+     ("warn_bosa_calibration_skipped() {",
+      'logger -t zte-pond -p daemon.warn "BOSA auto_calibrate=$auto_cal: calibration skipped',
+      '\n\t\twarn_bosa_calibration_skipped "$auto_cal"\n',
+      # The bare call marker above cannot tell one-of-two call sites
+      # deleted from both present; these context markers guard each
+      # site (run_live_* then ensure_*) individually.
+      '\n\t\twarn_bosa_calibration_skipped "$auto_cal"\n\t\treturn 0\n\tfi\n\tif ! cal_err=',
+      '\n\t\twarn_bosa_calibration_skipped "$auto_cal"\n\t\treturn 0\n\tfi\n\n\tif [ ! -s "$CALIB_STATE" ]'), ()),
+)
+for _rel, _needles, _banned in _p1p5_checks:
+    _p = ROOT / _rel
+    if not _p.is_file():
+        err(f"p1p5 gate: {_rel} missing")
+        continue
+    _t = _p.read_text()
+    for _n in _needles:
+        if _n not in _t:
+            err(f"p1p5 gate: {_rel} lost marker {_n!r}")
+    for _b in _banned:
+        if _b in _t:
+            err(f"p1p5 gate: {_rel} regressed to banned pattern {_b!r}")
+
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():
         err(f"missing component directory: {required} (run bootstrap-import)")

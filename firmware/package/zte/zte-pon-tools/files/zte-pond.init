@@ -10,6 +10,7 @@ CALIB_STATE=/var/run/zte-pon-calib.state
 
 PON_UP_SUBDEVS=""
 CALIB_NEWLY_APPLIED=0
+CALIB_SKIP_WARNED=0
 
 add_unique_word() {
 	local list="${1:-}" word="${2:-}" tok=""
@@ -562,11 +563,29 @@ calib_was_newly_applied() {
 	[ "$st" = "applied" ]
 }
 
+# fxfall/ZWRT #789: skipping BOSA calibration must never be silent --
+# volatile BOSA modules (e.g. GN28L97) lose calibration on cold boot and
+# simply never register, with nothing in the log pointing at the cause.
+# Warn once per init invocation (ensure_* may call run_live_*).
+warn_bosa_calibration_skipped() {
+	local auto_cal="$1"
+	[ "$CALIB_SKIP_WARNED" = "1" ] && return 0
+	CALIB_SKIP_WARNED=1
+	if [ "$auto_cal" != "1" ]; then
+		logger -t zte-pond -p daemon.warn "BOSA auto_calibrate=$auto_cal: calibration skipped; volatile BOSA modules may not register on cold boot; set pon.main.auto_calibrate=1 to enable"
+	else
+		logger -t zte-pond -p daemon.err "/usr/sbin/zte-pon-calibrate missing or not executable: BOSA calibration skipped"
+	fi
+}
+
 run_live_bosa_calibration() {
 	local auto_cal="" cal_err=""
 	CALIB_NEWLY_APPLIED=0
 	auto_cal="$(uci -q get pon.main.auto_calibrate || echo 1)"
-	[ "$auto_cal" = "1" ] && [ -x /usr/sbin/zte-pon-calibrate ] || return 0
+	if [ "$auto_cal" != "1" ] || [ ! -x /usr/sbin/zte-pon-calibrate ]; then
+		warn_bosa_calibration_skipped "$auto_cal"
+		return 0
+	fi
 	if ! cal_err="$(/usr/sbin/zte-pon-calibrate 2>&1 >/dev/null)"; then
 		logger -t zte-pon-calibrate -p daemon.err "${cal_err:-BOSA calibration failed}"
 		return 0
@@ -581,7 +600,10 @@ ensure_bosa_calibration() {
 
 	CALIB_NEWLY_APPLIED=0
 	auto_cal="$(uci -q get pon.main.auto_calibrate || echo 1)"
-	[ "$auto_cal" = "1" ] && [ -x /usr/sbin/zte-pon-calibrate ] || return 0
+	if [ "$auto_cal" != "1" ] || [ ! -x /usr/sbin/zte-pon-calibrate ]; then
+		warn_bosa_calibration_skipped "$auto_cal"
+		return 0
+	fi
 
 	if [ ! -s "$CALIB_STATE" ]; then
 		run_live_bosa_calibration
