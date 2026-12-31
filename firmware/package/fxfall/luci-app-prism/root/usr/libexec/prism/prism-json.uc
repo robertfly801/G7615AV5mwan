@@ -1392,6 +1392,12 @@ if (bypass_cn && cfg_mode != 'global' && acl_wan_mode == 'whitelist') {
 }
 
 let dns_rules = [
+	// fxfall/ZWRT #777: PTR reverse lookups must not fall through to
+	// dns-remote/final (proxy) -- they time out there and flood syslog.
+	// Direct resolution answers/NXDOMAINs immediately. First rule so no
+	// fakeip/mirror rule can capture reverse names; fakeip rules below
+	// are already query_type A/AAAA-only, so no fakeip_filter change.
+	{ query_type: [ 'PTR' ], server: direct_dns_tag },
 	{ clash_mode: 'direct', server: direct_dns_tag }
 ];
 

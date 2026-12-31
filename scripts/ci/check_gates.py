@@ -780,6 +780,8 @@ _p1p5_checks = (
     ("firmware/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-ctl",
      ("\n\tprintf '  direct-nameserver-follow-policy: true\\n'",
       "\n\t\tprintf '    \"+.lan\":\\n      - \"127.0.0.1#DIRECT\"\\n'"), ()),
+    ("firmware/package/fxfall/luci-app-prism/root/usr/libexec/prism/prism-json.uc",
+     ("{ query_type: [ 'PTR' ], server: direct_dns_tag }",), ()),
     ("firmware/package/zte/zte-pon-tools/files/zte-pond.init",
      ("warn_bosa_calibration_skipped() {",
       'logger -t zte-pond -p daemon.warn "BOSA auto_calibrate=$auto_cal: calibration skipped',
