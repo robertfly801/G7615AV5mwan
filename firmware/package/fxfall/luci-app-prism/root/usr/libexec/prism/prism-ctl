@@ -1912,6 +1912,11 @@ EOF
 		printf '    - "223.5.5.5"\n    - "119.29.29.29"\n' >> "$out"
 	fi
 
+	# fxfall/ZWRT #821: DIRECT re-resolution must follow nameserver-policy,
+	# otherwise *.lan is re-resolved via direct-nameserver (public DNS) and
+	# fails even though the client query used the +.lan policy below.
+	printf '  direct-nameserver-follow-policy: true\n' >> "$out"
+
 	printf '  nameserver:\n' >> "$out"
 	YAML_LIST_CNT=0
 	if [ "$CFG_MODE" = "direct" ]; then
@@ -1923,6 +1928,21 @@ EOF
 	fi
 
 	printf '  nameserver-policy:\n' >> "$out"
+	# Local names live in dnsmasq (domain 'lan', local '/lan/'); route them
+	# to the on-box resolver instead of proxy/cn DNS. #DIRECT plus the
+	# global routing-mark keeps this query out of the TUN/hijack path
+	# (output_dns chain exempts routing-marked packets). Exception: with
+	# dns_hijack + local_dns_hijack on, a 0/empty routing_mark and a
+	# dns_port other than 53, output_dns has no mark exemption and would
+	# redirect this 127.0.0.1:53 query straight back into mihomo
+	# (self-loop); omit the policy there instead of looping.
+	if [ "$CFG_DNS_HIJACK" = "1" ] && [ "$CFG_LOCAL_DNS_HIJACK" = "1" ] && \
+	   { [ -z "$CFG_ROUTING_MARK" ] || [ "$CFG_ROUTING_MARK" = "0" ]; } && \
+	   [ -n "$CFG_DNS_PORT" ] && [ "$CFG_DNS_PORT" != "53" ]; then
+		log_msg "warn: +.lan nameserver-policy omitted: local_dns_hijack=1 with routing_mark=${CFG_ROUTING_MARK:-empty} would redirect 127.0.0.1:53 back into mihomo (self-loop); set a non-zero routing_mark to resolve .lan via dnsmasq"
+	else
+		printf '    "+.lan":\n      - "127.0.0.1#DIRECT"\n' >> "$out"
+	fi
 	printf '    "+.msftconnecttest.com,+.msftncsi.com,+.connectivitycheck.gstatic.com,+.captive.apple.com,+.ntp.org,ntp.*.com,time.*.com,time.*.gov,time.*.apple.com,+.stun.l.google.com,stun.*.*,stun.*.*.*":\n' >> "$out"
 	if [ "$has_cndns" -gt 0 ]; then
 		config_list_foreach config cn_dns append_yaml_direct_policy_item "$out"
