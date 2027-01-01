@@ -810,6 +810,42 @@ for _rel, _needles, _banned in _p1p5_checks:
         if _b in _t:
             err(f"p1p5 gate: {_rel} regressed to banned pattern {_b!r}")
 
+# Upstream patrol 2027-01-01 Q1/Q2 (fxfall/ZWRT #885/#906): FTTR
+# software-bridge hairpin decoupled (brport always 0, hardware follows
+# the switch), 2.4G HE40 seed kept with dense-environment HE20 hint.
+# Counterexamples: pre-fix files lack every marker; banned pattern is
+# the coupled brport write.
+_q1q2_checks = (
+    ("firmware/package/zte/zte-fttrd/src/zte_fttrd.c",
+     ('write_sysfs_str("/sys/class/net/fttr0/brport/hairpin_mode", "0\\n");',
+      'device/fttr_hairpin",\n\t\t\tctx->cfg.hairpin'),
+     ('brport/hairpin_mode",\n\t\t\tctx->cfg.hairpin',
+      'brport/hairpin_mode", "1')),
+    ("firmware/package/zte/zte-meshd/files/backends/fttr-omci.uc",
+     ("readfile('/sys/class/net/fttr0/device/fttr_hairpin')",),
+     ("brport/hairpin_mode",)),
+    ("firmware/package/zte/luci-app-zte-fttr/htdocs/luci-static/resources/view/zte-fttr/provision.js",
+     ("软件桥永不反射",), ()),
+    ("firmware/target/linux/zte/zx279133/base-files/etc/hotplug.d/ieee80211/09-zte-mt76-mac",
+     ("switch htmode to HE20 in LuCI wireless", "htmode=HE40"), ()),
+    ("docs/WIRELESS-DEFAULTS.md",
+     ("switch the 2.4G radio htmode to",), ()),
+)
+for _rel, _needles, _banned in _q1q2_checks:
+    _p = ROOT / _rel
+    if not _p.is_file():
+        err(f"q1q2 gate: {_rel} missing")
+        continue
+    _t = _p.read_text()
+    for _n in _needles:
+        if _n not in _t:
+            err(f"q1q2 gate: {_rel} lost marker {_n!r}")
+    for _b in _banned:
+        if _b in _t:
+            err(f"q1q2 gate: {_rel} regressed to banned pattern {_b!r}")
+    if _rel.endswith("zte_fttrd.c") and _t.count("brport/hairpin_mode") != 1:
+        err("q1q2 gate: brport/hairpin_mode write count != 1")
+
 for required in ("firmware", "toolkit", "packages/mwan3"):
     if not (ROOT / required).is_dir():
         err(f"missing component directory: {required} (run bootstrap-import)")

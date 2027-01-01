@@ -315,7 +315,7 @@ return view.extend({
 				E('div', { 'class': 'zfttr-form' }, [
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '启用 FTTR 下行光口'), enInput ]),
 					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '自动桥接 fttr0 至 br-lan'), brInput ]),
-					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '允许不同从光猫间二层互访'), hpInput ]),
+					E('div', { 'class': 'zfttr-row' }, [ E('label', {}, '允许不同从光猫间二层互访（硬件 hairpin；软件桥永不反射，避免从机有线终端 DHCP 被污染）'), hpInput ]),
 					E('div', { 'class': 'zfttr-row' }, [
 						E('label', {}, '光口硬件转发'),
 						E('label', { 'style': 'display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--zfttr-muted);' }, [

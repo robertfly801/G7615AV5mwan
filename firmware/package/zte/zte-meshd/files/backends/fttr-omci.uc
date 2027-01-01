@@ -76,7 +76,7 @@ export default {
 		const st = ubus_conn.call('zte.fttr', 'status');
 		if (type(st) != 'object' || !st.hw_ready)
 			return { present: false, hw_ready: false, fdb_macs: {}, onus: [] };
-		const hp = trim(readfile('/sys/class/net/fttr0/brport/hairpin_mode') || '0') == '1';
+		const hp = trim(readfile('/sys/class/net/fttr0/device/fttr_hairpin') || '0') == '1';
 		const rogue = !!st.rogue_alarm;
 		return {
 			present: true,

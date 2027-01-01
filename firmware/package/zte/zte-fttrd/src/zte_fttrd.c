@@ -429,8 +429,15 @@ void fttr_sync_datapath_sysfs(struct fttr_ctx *ctx, bool force)
 
 	write_sysfs_str("/sys/class/net/fttr0/device/fttr_hairpin",
 			ctx->cfg.hairpin ? "1\n" : "0\n");
-	write_sysfs_str("/sys/class/net/fttr0/brport/hairpin_mode",
-			ctx->cfg.hairpin ? "1\n" : "0\n");
+	/* Software-bridge hairpin stays OFF always, decoupled from the
+	 * hardware fttr_hairpin above: brport reflection sends broadcast
+	 * frames back out fttr0, a stock slave bridge then learns the
+	 * terminal MAC on its uplink port and unicast DHCP Offers are
+	 * dropped (wired terminals behind the slave get no IPv4).
+	 * Slave-to-slave L2 reachability is the hardware hairpin's job.
+	 * A topology with no hardware path that relied on software
+	 * reflection for slave intervisit will lose it by design. */
+	write_sysfs_str("/sys/class/net/fttr0/brport/hairpin_mode", "0\n");
 	/* Known unicast from the slave ONUs is forwarded by the NPU, not the
 	 * CPU, and so is a multicast group that has members behind them.
 	 */

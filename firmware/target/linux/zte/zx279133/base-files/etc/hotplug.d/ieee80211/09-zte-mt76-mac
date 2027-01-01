@@ -156,6 +156,11 @@ seed_mt76_radio() {
 		config_get htmode "$sec" htmode
 		config_get chan "$sec" channel
 		if [ "$band" = "2g" ]; then
+			# First-boot seed defaults 2.4G to HE40 for peak rate.
+			# In dense environments (many neighbouring BSS) HE40
+			# occupies twice the airtime and can drag the whole
+			# band down; switch htmode to HE20 in LuCI wireless
+			# settings there. Seeded once: a manual HE20 is kept.
 			if [ -z "$htmode" ] || [ "$htmode" = "HE20" ]; then
 				uci -q set "wireless.$sec.htmode=HE40" && changed=1
 			fi
