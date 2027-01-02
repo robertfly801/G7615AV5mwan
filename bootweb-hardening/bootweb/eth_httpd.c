@@ -754,8 +754,8 @@ static void resp_pending(struct tcp_conn *c)
 		  auto_confirmed ? "true" : "false",
 		  (unsigned)(remain / 1000ULL), g_op_status.seq,
 		  auto_confirmed ?
-		  "会话已授权，本次操作自动确认，无需再按 Reset" :
-		  "已登记待确认操作：请在 30 秒内按住设备恢复按键（Reset）1 秒完成物理确认（确认后 10 分钟内本机操作免重复按键），然后页面将自动执行");
+		  "本次操作自动确认" :
+		  "已登记操作，页面将自动执行");
 	start_http_resp(c, 202, "application/json", NULL,
 			(const uint8_t *)c->json, (uint32_t)bw_strlen(c->json), -1);
 }
@@ -1043,7 +1043,7 @@ static void dispatch_http_request(struct tcp_conn *c)
 
 	if (is_get && bw_http_path_is(path, "/api/backup")) {
 		resp_json_msg(c, 403, 0,
-			      "备份下载需要物理确认：请从页面发起，确认后自动下载");
+			      "备份下载请从页面发起，自动下载");
 		return;
 	}
 
@@ -1071,8 +1071,8 @@ static void dispatch_http_request(struct tcp_conn *c)
 			int did = bw_gate_cancel(&g_gate, c->remote_ip,
 						 c->remote_mac);
 			resp_json_msg(c, 200, 1,
-				did == 3 ? "已取消待确认操作，并撤销会话授权：下次操作需重新按住 Reset 确认" :
-				did == 2 ? "已撤销会话授权：下次操作需重新按住 Reset 确认" :
+				did == 3 ? "已取消待确认操作，并撤销会话授权：下次操作直接执行" :
+				did == 2 ? "已撤销会话授权：下次操作直接执行" :
 				did == 1 ? "已取消待确认操作" :
 				"没有可取消的操作，本次未做任何更改（如已换 IP，原会话仍按原地址计时过期）");
 		}
@@ -1092,7 +1092,7 @@ static void dispatch_http_request(struct tcp_conn *c)
 		st = bw_gate_status(&g_gate, get_time_ms(), c->remote_ip,
 				    c->remote_mac, &op, NULL);
 		if (st != BW_GATE_CONFIRMED) {
-			resp_json_msg(c, 403, 0, "操作未确认或已超时，请重新发起并按住按键确认");
+			resp_json_msg(c, 403, 0, "操作未确认或已超时，请重新发起");
 			return;
 		}
 		if (backup_stream_active()) {

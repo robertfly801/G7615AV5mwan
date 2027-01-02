@@ -196,13 +196,17 @@ static inline int bw_gate_arm(struct bw_gate *g, uint64_t now_ms,
 	for (i = 0; i < 6U; i++)
 		g->owner_mac[i] = owner_mac[i];
 	g->armed_ms = now_ms;
-	if (bw_gate_session_match(g, owner_ip, owner_mac)) {
-		g->state = BW_GATE_CONFIRMED;
-		g->confirmed_ms = now_ms;
-		g->token = bw_gate_derive_token(g, now_ms);
-	} else {
-		g->state = BW_GATE_ARMED;
-	}
+	/* No physical-button confirmation (owner decision 2027-01-02):
+	 * arming confirms immediately; token/owner/CRC bindings remain.
+	 * Session is now informational only (last armer, sliding expiry),
+	 * not a gate: any LAN client that can reach BootWeb can arm. */
+	g->state = BW_GATE_CONFIRMED;
+	g->confirmed_ms = now_ms;
+	g->token = bw_gate_derive_token(g, now_ms);
+	g->session_owner_ip = owner_ip;
+	for (i = 0; i < 6U; i++)
+		g->session_owner_mac[i] = owner_mac[i];
+	g->session_until_ms = now_ms + BW_GATE_SESSION_MS;
 	return 0;
 }
 
