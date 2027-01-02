@@ -57,6 +57,8 @@
 #endif
 
 #define RP_MAX_CONN		18	/* stock "fttr max socket links" */
+#define RP_MAX_CONN_PER_IP	2	/* R1-B: per-source concurrent cap */
+#define RP_ACCEPT_PER_MIN	30	/* R1-B: per-source new-connection rate */
 #define RP_MAX_SLAVES		32
 #define RP_CONN_IDLE_MS		15000
 #define RP_MAX_ALARMS		16
@@ -354,18 +356,6 @@ static struct rp_slave *slave_find(const uint8_t mac[6])
  * G1615 fills ParentMac from its own MAC, but the format is unverified:
  * fall back to the slave that owns the TCP peer address.
  */
-static struct rp_slave *slave_find_ip(struct in_addr ip)
-{
-	struct rp_slave *s;
-
-	if (!ip.s_addr)
-		return NULL;
-	list_for_each_entry(s, &slaves, list)
-		if (s->ip.s_addr == ip.s_addr || s->peer.s_addr == ip.s_addr)
-			return s;
-	return NULL;
-}
-
 /* S-11: RoomPON itself is unauthenticated; when pairing is required only
  * allowlisted slave MACs may register or report. MACs are spoofable on a
  * LAN, so this is a pairing gate, not authentication -- see
@@ -1090,10 +1080,12 @@ static void handle_json(const char *js, struct in_addr peer, struct in_addr loca
 		uint8_t pm[6], sm[6];
 		char key[18];
 
+		/* R1-B: no IP fallback; unregistered reports are log-only. */
 		if (parent && !rp_mac_parse(parent, pm) && mac_paired(pm))
 			s = slave_find(pm);
 		if (!s)
-			s = slave_find_ip(peer);
+			rp_log(LOG_WARNING, "ignoring STA_INFO from unregistered parent %.32s",
+			       parent ? parent : "?");
 		if (s && mac && !rp_mac_parse(mac, sm)) {
 			touch_slave(s, peer, local);
 			rp_mac_fmt17(sm, key);
@@ -1185,6 +1177,12 @@ static void handle_binary(const uint8_t *p, size_t len, struct in_addr peer,
 
 	if (rp_sevent_parse(p, len, &ev)) {
 		stat_frames_bad++;
+		return;
+	}
+	if (!mac_paired(ev.mac)) {
+		rp_mac_fmt17(ev.mac, mac);
+		rp_log(LOG_WARNING, "ignoring event %u from unregistered slave %s",
+		       ev.event, mac);
 		return;
 	}
 	s = slave_find(ev.mac);
@@ -1433,6 +1431,82 @@ static void conn_fd_cb(struct uloop_fd *u, unsigned int events)
 	uloop_timeout_set(&c->idle, RP_CONN_IDLE_MS);
 }
 
+/* R1-B source restriction: per-IP concurrency + accept rate, and when
+ * pairing is required and the peer MAC is known via ARP, only registered
+ * slave MACs may connect. Unknown ARP entries are admitted to the
+ * connection layer only; registration remains pairing-gated above and
+ * unregistered reports are logged without materialising a slave. */
+static struct { struct in_addr ip; time_t win; int count; } accept_hist[64];
+static time_t last_reject_log;
+
+static bool peer_mac_known(struct in_addr ip, uint8_t mac[6])
+{
+	FILE *f = fopen("/proc/net/arp", "r");
+	char line[256], ipbuf[INET_ADDRSTRLEN];
+	bool found = false;
+	if (!f)
+		return false;
+	inet_ntop(AF_INET, &ip, ipbuf, sizeof(ipbuf));
+	while (fgets(line, sizeof(line), f)) {
+		char a[64], hw[64], flags[64], m[64], mask[64], dev[64];
+		if (sscanf(line, "%63s %63s %63s %63s %63s %63s",
+			   a, hw, flags, m, mask, dev) == 6 &&
+		    !strcmp(a, ipbuf) &&
+		    (!cfg.listen_device[0] || !strcmp(dev, cfg.listen_device)) &&
+		    (strtol(flags, NULL, 0) & 0x2) &&
+		    !rp_mac_parse(m, mac) &&
+		    (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5])) {
+			found = true;
+			break;
+		}
+	}
+	fclose(f);
+	return found;
+}
+
+static bool accept_allowed(struct in_addr peer)
+{
+	struct rp_conn *c;
+	uint8_t mac[6];
+	time_t now = time(NULL);
+	int same = 0, i, slot = -1;
+	char ipbuf[INET_ADDRSTRLEN];
+
+	list_for_each_entry(c, &conns, list)
+		if (c->peer.s_addr == peer.s_addr)
+			same++;
+	if (same >= RP_MAX_CONN_PER_IP)
+		goto reject;
+	for (i = 0; i < (int)ARRAY_SIZE(accept_hist); i++) {
+		if (accept_hist[i].ip.s_addr == peer.s_addr) { slot = i; break; }
+		if (slot < 0 && (!accept_hist[i].ip.s_addr ||
+				 now - accept_hist[i].win >= 60))
+			slot = i;
+	}
+	if (slot < 0)
+		goto reject;
+	if (slot >= 0) {
+		if (accept_hist[slot].ip.s_addr != peer.s_addr ||
+		    now - accept_hist[slot].win >= 60) {
+			accept_hist[slot].ip = peer;
+			accept_hist[slot].win = now;
+			accept_hist[slot].count = 0;
+		}
+		if (++accept_hist[slot].count > RP_ACCEPT_PER_MIN)
+			goto reject;
+	}
+	if (cfg.require_pairing && peer_mac_known(peer, mac) && !mac_paired(mac))
+		goto reject;
+	return true;
+reject:
+	if (now - last_reject_log >= 10) {
+		last_reject_log = now;
+		rp_log(LOG_WARNING, "rejecting RoomPON connection from %s (source restriction)",
+		       inet_ntop(AF_INET, &peer, ipbuf, sizeof(ipbuf)));
+	}
+	return false;
+}
+
 static void listen_cb(struct uloop_fd *u, unsigned int events)
 {
 	struct sockaddr_in sa, la;
@@ -1446,6 +1520,10 @@ static void listen_cb(struct uloop_fd *u, unsigned int events)
 		fd = accept4(u->fd, (struct sockaddr *)&sa, &sl, SOCK_NONBLOCK | SOCK_CLOEXEC);
 		if (fd < 0)
 			return;
+		if (!accept_allowed(sa.sin_addr)) {
+			close(fd);
+			continue;
+		}
 		if (n_conns >= RP_MAX_CONN) {
 			/* Stock closes the oldest session (LmTcpAcceptSession). */
 			struct rp_conn *old = list_first_entry(&conns, struct rp_conn, list);

@@ -274,7 +274,7 @@ def main():
     post_json(sta2)
     rc, lst, _ = ubus("list")
     sl = (lst or {}).get("slaves", [])
-    check(rc == 0 and sl and sl[0]["clients"] == 2, "STA without ParentMac matched by peer address")
+    check(rc == 0 and sl and sl[0]["clients"] == 1, "STA without ParentMac ignored (R1-B source restriction)")
     rc, info, _ = ubus("info", {"mac": SLAVE_MAC17})
     check(rc == 0 and "VrDat" not in json.dumps(info), "VrDat not kept in info")
 
